@@ -134,7 +134,7 @@ static int readPacket(const ucxapp_ymodem_io_t *io, uint8_t *pkt, size_t *dataLe
     }
     *dataLen = n;
     uint16_t crc = (uint16_t)((pkt[3 + n] << 8) | pkt[4 + n]);
-    if (pkt[1] != (uint8_t)~pkt[2] || crc != ucxapp_ymodem_crc16(pkt + 3, n)) {
+    if ((uint8_t)(pkt[1] ^ pkt[2]) != 0xFFu || crc != ucxapp_ymodem_crc16(pkt + 3, n)) {
         return PKT_BAD;
     }
     return PKT_OK;

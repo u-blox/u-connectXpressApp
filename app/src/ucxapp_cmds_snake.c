@@ -160,7 +160,7 @@ static void put(buf_t *b, const char *str)
 {
     size_t len = strlen(str);
 
-    if (b->n + len < b->size) {
+    if (b->n < b->size && len < b->size - b->n) {
         memcpy(b->out + b->n, str, len + 1);
         b->n += len;
     }

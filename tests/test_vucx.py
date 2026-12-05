@@ -1823,3 +1823,24 @@ def test_a_full_scan_list_keeps_the_strongest_devices(app_exe, tmp_path):
     # a whole name picks the first (strongest) device with it, the start of a name must be unique
     assert "connecting to twin (C0:FF:EE:00:11:98)" in twin.stdout, twin.stdout
     assert "ERROR: 'tag' matches 30 scanned devices; use the number from bt.scan" in twin.stdout, twin.stdout
+
+
+def test_a_passive_scan_list_prints_one_device_a_line(app_exe, tmp_path):
+    """bt.scan passive <ms> list asks the module for a passive discovery of that length and prints each device as
+    12 hex digits, public or random, its RSSI and its name (empty when it has none), with no other line but the
+    count: easy for a program to read."""
+    pytest.importorskip("yaml")
+    from harness.vucx import Vucx, load
+
+    profile = load("nora-w36.yaml")
+    profile["commands"]["AT+UBTD*"] = ['+UBTD:C0FFEE0011AAp,-40,"tag",0,020106',
+                                       '+UBTD:C0FFEE0012BBr,-60,"",0,020106', "OK"]
+    module = Vucx(profile)
+    try:
+        port = module.start()
+        out = _run(app_exe, port, "bt.scan passive 500 list", cwd=tmp_path)
+    finally:
+        module.stop()
+    devices = re.findall(r"^([0-9A-F]{12}) (public|random) (-\d+) ?(.*)$", out.stdout, re.M)
+    assert devices == [("C0FFEE0011AA", "public", "-40", "tag"), ("C0FFEE0012BB", "random", "-60", "")], out.stdout
+    assert "scanning" not in out.stdout and "2 device(s)" in out.stdout, out.stdout

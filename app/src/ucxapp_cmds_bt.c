@@ -27,6 +27,8 @@
 #define BT_SCAN_MAX_DEVICES 32
 #endif
 #define BT_SCAN_TIMEOUT_MS  30000
+#define BT_PASSIVE_MS       1000
+#define BT_PASSIVE_MAX_MS   30000
 
 #define BT_ADV_MAX          64
 #define BT_FILTER_SLOTS     10   /* discovery data filter index 0..9 */
@@ -45,6 +47,8 @@ typedef struct {
 /* Results of the last scan, so bt.connect can take a number or a name. */
 static scanEntry_t gLastScan[BT_SCAN_MAX_DEVICES];
 static int gLastScanCount;
+
+typedef enum { SCAN_ALL, SCAN_FILTERED, SCAN_PASSIVE } scanKind_t;
 
 static void fmtAddr(const uBtLeAddress_t *a, char *out, size_t size)
 {
@@ -168,13 +172,17 @@ static int compareScan(const void *pa, const void *pb)
     return (int)(b->rssi - a->rssi);
 }
 
-/* One discovery report; filtered reports only devices matching a data filter (bt.filter). */
-static bool nextDevice(ucxapp_t *app, bool filtered, uCxBtDiscovery_t *dev)
+/* One discovery report; filtered reports only devices matching a data filter (bt.filter); passive listens
+ * for the advertisements only, without asking for scan responses. */
+static bool nextDevice(ucxapp_t *app, scanKind_t kind, uCxBtDiscovery_t *dev)
 {
     uCxBtDiscoveryDefault_t d;
 
-    if (filtered) {
+    if (kind == SCAN_FILTERED) {
         return uCxBluetoothDiscovery2GetNext(app->ucx, dev);
+    }
+    if (kind == SCAN_PASSIVE) {
+        return uCxBluetoothDiscovery3GetNext(app->ucx, dev);
     }
     if (!uCxBluetoothDiscoveryDefaultGetNext(app->ucx, &d)) {
         return false;
@@ -188,18 +196,23 @@ static bool nextDevice(ucxapp_t *app, bool filtered, uCxBtDiscovery_t *dev)
 }
 
 /* Fills gLastScan: one entry per address with the best RSSI, the longest name and the merged AD data. */
-static int scanDevices(ucxapp_t *app, bool filtered)
+static int scanDevices(ucxapp_t *app, scanKind_t kind, int passiveMs)
 {
     int count = 0;
     uCxBtDiscovery_t dev;
 
-    uCxAtClientSetCommandTimeout(app->ucx->pAtClient, BT_SCAN_TIMEOUT_MS, false);
-    if (filtered) {
-        uCxBluetoothDiscovery2Begin(app->ucx, U_BT_DISCOVERY_TYPE_DATA_FILTER, U_BT_DISCOVERY_MODE_ACTIVE);
+    if (kind == SCAN_PASSIVE) {
+        uCxAtClientSetCommandTimeout(app->ucx->pAtClient, (passiveMs + 5000), false);
+        uCxBluetoothDiscovery3Begin(app->ucx, U_BT_DISCOVERY_TYPE_ALL, U_BT_DISCOVERY_MODE_PASSIVE, passiveMs);
     } else {
-        uCxBluetoothDiscoveryDefaultBegin(app->ucx);
+        uCxAtClientSetCommandTimeout(app->ucx->pAtClient, BT_SCAN_TIMEOUT_MS, false);
+        if (kind == SCAN_FILTERED) {
+            uCxBluetoothDiscovery2Begin(app->ucx, U_BT_DISCOVERY_TYPE_DATA_FILTER, U_BT_DISCOVERY_MODE_ACTIVE);
+        } else {
+            uCxBluetoothDiscoveryDefaultBegin(app->ucx);
+        }
     }
-    while (nextDevice(app, filtered, &dev)) {
+    while (nextDevice(app, kind, &dev)) {
         int i = 0;
         scanEntry_t *e;
 
@@ -281,7 +294,7 @@ static int scanByName(ucxapp_t *app, const char *name)
         return -1;
     }
     ucxapp_print("scanning for \"%.*s\"...\n", (int)len, name);
-    int count = scanDevices(app, true);
+    int count = scanDevices(app, SCAN_FILTERED, 0);
     (void)uCxBluetoothSetDiscoveryDataFilter(app->ucx, BT_NAME_FILTER_SLOT, savedType, saved, savedLen);
     return count;
 }
@@ -290,24 +303,63 @@ static int cmdBtScan(ucxapp_t *app, int argc, char *argv[])
 {
     bool full = false;
     bool filtered = false;
+    bool passive = false;
+    bool list = false;
     bool seenNamed = false;
     bool separated = false;
+    int passiveMs = BT_PASSIVE_MS;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "full") == 0 && !full) {
             full = true;
         } else if (strcmp(argv[i], "filter") == 0 && !filtered) {
             filtered = true;
+        } else if (strcmp(argv[i], "list") == 0 && !list) {
+            list = true;
+        } else if (strcmp(argv[i], "passive") == 0 && !passive) {
+            passive = true;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
+                int ms = 0;
+                i++;
+                for (const char *p = argv[i]; *p != '\0'; p++) {
+                    if (*p < '0' || *p > '9' || ms > BT_PASSIVE_MAX_MS) {
+                        return UCXAPP_ERR_USAGE;
+                    }
+                    ms = ms * 10 + (*p - '0');
+                }
+                if (ms < 1 || ms > BT_PASSIVE_MAX_MS) {
+                    return UCXAPP_ERR_USAGE;
+                }
+                passiveMs = ms;
+            }
         } else {
             return UCXAPP_ERR_USAGE;
         }
     }
-    ucxapp_print(filtered ? "scanning (only devices matching bt.filter)...\n" : "scanning...\n");
-    int count = scanDevices(app, filtered);
+    if (passive && filtered) {
+        return UCXAPP_ERR_USAGE;
+    }
+    if (!list) {
+        if (filtered) {
+            ucxapp_print("scanning (only devices matching bt.filter)...\n");
+        } else if (passive) {
+            ucxapp_print("scanning (passive, %d ms)...\n", passiveMs);
+        } else {
+            ucxapp_print("scanning...\n");
+        }
+    }
+    int count = scanDevices(app, filtered ? SCAN_FILTERED : passive ? SCAN_PASSIVE : SCAN_ALL, passiveMs);
     for (int i = 0; i < count; i++) {
         const scanEntry_t *e = &gLastScan[i];
         char summary[96], addr[32];
 
+        if (list) {
+            /* One device a line for a program: 12 hex digits as bt.connect shows them, public or random, RSSI, name. */
+            ucxapp_print("%02X%02X%02X%02X%02X%02X %s %d %s\n", e->addr.address[0], e->addr.address[1],
+                         e->addr.address[2], e->addr.address[3], e->addr.address[4], e->addr.address[5],
+                         e->addr.type == U_BD_ADDRESS_TYPE_RANDOM ? "random" : "public", (int)e->rssi, e->name);
+            continue;
+        }
         seenNamed = seenNamed || e->name[0] != '\0';
         if (seenNamed && !separated && e->name[0] == '\0') {
             ucxapp_print("-- devices without a name --\n");
@@ -320,7 +372,8 @@ static int cmdBtScan(ucxapp_t *app, int argc, char *argv[])
             ucxapp_adv_print(e->adv, e->advLen, "        ");
         }
     }
-    ucxapp_print("%d device(s)%s\n", count, count > 0 ? "; connect with bt.connect <number|name|address>" : "");
+    /* A list is for a program: its count line is the only other text. */
+    ucxapp_print("%d device(s)%s\n", count, count > 0 && !list ? "; connect with bt.connect <number|name|address>" : "");
     return UCXAPP_OK;
 }
 
@@ -760,7 +813,7 @@ static int cmdBtProfileAuto(ucxapp_t *app, int argc, char *argv[])
     }
 
     ucxapp_print("Scanning for known devices...\n");
-    int n = scanDevices(app, false);
+    int n = scanDevices(app, SCAN_ALL, 0);
     for (int i = 0; i < n; i++) {
         for (int p = 0; p < count; p++) {
             uBtLeAddress_t addr;
@@ -1884,7 +1937,7 @@ static int cmdBtCsPct(ucxapp_t *app, int argc, char *argv[])
 #endif
 
 static const ucxapp_cmd_t gBtCmds[] = {
-    { "bt.scan",       "[full] [filter]",     "Scan for BLE devices (up to 30 s), named and strongest first; full decodes the data, filter applies bt.filter", UCXAPP_CMD_NEEDS_DEVICE, cmdBtScan },
+    { "bt.scan",       "[full] [filter] [passive [ms]] [list]", "Scan for BLE devices (up to 30 s), named and strongest first; full decodes the data, filter applies bt.filter, passive listens to advertisements only (1 s, or ms up to 30000) and list prints one device a line for a program", UCXAPP_CMD_NEEDS_DEVICE, cmdBtScan },
     { "bt.connect",    "[addr[,random]|n|name]", "Connect by address, scan number, profile or device name (case-sensitive, scanned for); no argument: last profile", UCXAPP_CMD_NEEDS_DEVICE, cmdBtConnect },
     { "bt.name",       "[name]",              "Show or set the module's Bluetooth name (stored)", UCXAPP_CMD_NEEDS_DEVICE, cmdBtName },
     { "bt.phy",        "[auto|1m|2m|coded]|<conn> [1m|2m|coded]", "Preferred PHY for new links (stored; coded = Coded S8, longest range), or show or change the PHY of a connection", UCXAPP_CMD_NEEDS_DEVICE, cmdBtPhy },

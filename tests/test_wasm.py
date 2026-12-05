@@ -657,6 +657,39 @@ def test_no_web_serial_starts_the_virtual_module(site):
     assert not js_errors, js_errors
 
 
+def test_gnss_and_imu_have_buttons_in_the_menu_not_beside_the_module(site):
+    """GNSS and IMU are the host's, not the module's: their buttons are in the Commands menu's quick connect row,
+    follow whether one is open, and a click on an open one closes it."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.add_init_script("delete Navigator.prototype.serial")
+        js_errors = []
+        page.on("pageerror", lambda exc: js_errors.append(str(exc)))
+        page.goto(site)
+        page.wait_for_function("document.getElementById('out').innerText.includes('connected to webserial')",
+                               timeout=60000)
+        gnss, imu = page.locator("#qk button", has_text="GNSS"), page.locator("#qk button", has_text="IMU")
+        gnss.wait_for(state="visible", timeout=30000)
+        imu.wait_for(state="visible", timeout=30000)
+        assert "closed" in gnss.get_attribute("title")
+        run(page, "gnss.virtual malmo")
+        page.wait_for_function("[...document.querySelectorAll('#qk button')].some(b => b.textContent === 'GNSS' && "
+                               "b.classList.contains('up'))", timeout=30000)
+        assert "open" in gnss.get_attribute("title")
+        page.wait_for_function("!document.getElementById('run').disabled", timeout=60000)
+        gnss.click()
+        page.wait_for_function("[...document.querySelectorAll('#qk button')].some(b => b.textContent === 'GNSS' && "
+                               "!b.classList.contains('up'))", timeout=30000)
+        assert "gnss.close" in page.inner_text("#out")
+        browser.close()
+    assert not js_errors, js_errors
+
+
 def test_a_link_lets_another_page_of_the_site_run_commands_and_hear_them(site):
     """?link=<name>: another page of the same site hears the app's output and whether it has a module, and runs
     commands in it over the BroadcastChannel 'ucxapp-<name>'; they are typed into the command line, so the log has

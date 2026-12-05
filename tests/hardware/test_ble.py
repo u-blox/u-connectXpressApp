@@ -20,6 +20,7 @@ from hwutil import (
     _shell,
     _start_server,
     _stop,
+    _wifi_connect_command,
 )
 
 
@@ -27,6 +28,30 @@ from hwutil import (
 def test_ble_scan_completes(app_exe, port_a):
     out = _run(app_exe, port_a, "bt.scan")
     assert out.returncode == 0, out.stdout
+
+
+@pytest.mark.hardware
+def test_passive_scan_list_is_one_line_a_device(app_exe, port_a):
+    """What a page reading the list over a link expects: each device is 12 hex digits, public or random, RSSI and
+    name, and the last line counts them; no AT command text reaches the output."""
+    out = _run(app_exe, port_a, "bt.scan passive 3000 list", timeout=120)
+    assert out.returncode == 0, out.stdout
+    lines = _plain_lines(out.stdout)
+    assert lines and re.fullmatch(r"\d+ device\(s\)", lines[-1]), out.stdout
+    for line in lines[:-1]:
+        assert re.fullmatch(r"[0-9A-F]{12} (public|random) -?\d+ .*", line), line
+    assert "AT+" not in out.stdout and "+UBTD" not in out.stdout, out.stdout
+
+
+@pytest.mark.hardware
+@pytest.mark.wifi
+def test_passive_scan_while_wifi_is_connected(app_exe, port_a):
+    """A Bluetooth scan while the Wi-Fi link is up: the scan finishes and the link keeps its address."""
+    out = _run(app_exe, port_a, _wifi_connect_command(), "bt.scan passive 3000 list", "wifi.status", "wifi.disconnect",
+               timeout=240)
+    assert out.returncode == 0, out.stdout
+    assert re.search(r"^\d+ device\(s\)$", out.stdout, re.M), out.stdout
+    assert re.search(r"ip=\d+\.\d+\.\d+\.\d+", out.stdout), out.stdout
 
 
 def _plain_lines(stdout):

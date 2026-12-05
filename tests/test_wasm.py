@@ -702,7 +702,8 @@ def test_a_link_lets_another_page_of_the_site_run_commands_and_hear_them(site):
         other.evaluate("""() => { window.got = []; window.ch.postMessage({run: 'dev.summary\\nfw.update'});
                                   window.ch.postMessage({run: 7}); window.ch.postMessage({run: 'web.stop'}); }""")
         other.wait_for_function("window.got.some(d => d.ev === 'ran' && d.run === 'web.stop')", timeout=10000)
-        page.wait_for_function("document.getElementById('out').innerText.toLowerCase().includes('error 400')", timeout=10000)
+        page.wait_for_function("document.getElementById('out').innerText.toLowerCase().includes('error 400')",
+                               timeout=10000)
         assert "fw.update" not in page.inner_text("#out")
         page.click("#wsc")
         other.wait_for_function("window.got.some(d => d.ev === 'module' && d.on === false)", timeout=30000)
@@ -765,7 +766,9 @@ GNSS_PORT = """
       window.__gnss.opens.push(o.baudRate);
       rd = new ReadableStream({ start(c) { push = c; }, cancel() { clearInterval(timer); } });
       wr = new WritableStream({ write(chunk) { window.__gnss.tx += new TextDecoder().decode(chunk); } });
-      timer = setInterval(() => { try { push.enqueue(new TextEncoder().encode(GGA)); } catch (e) { clearInterval(timer); } }, 100);
+      timer = setInterval(() => {
+        try { push.enqueue(new TextEncoder().encode(GGA)); } catch (e) { clearInterval(timer); }
+      }, 100);
     },
     close: async () => { clearInterval(timer); isOpen = false; },
     getInfo: () => ({ usbVendorId: 0x1546, usbProductId: 0x01a9 }),

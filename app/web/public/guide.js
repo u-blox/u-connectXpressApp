@@ -114,7 +114,7 @@
     demo.before(b);
   }
   /* first visit: wait until the connect buttons are on the page so step 1 can point at them */
-  if (!localStorage.getItem('ucxguide') && !/[?&]guide=0/.test(location.search)) {
+  if (!localStorage.getItem('ucxguide') && !/[?&]guide=0/.test(location.search + (sessionStorage.getItem('ucxq') || ''))) {
     let n = 0;
     const t = setInterval(() => {
       if (document.getElementById('wsc') || ++n > 40) {

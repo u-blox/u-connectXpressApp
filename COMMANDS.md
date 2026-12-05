@@ -1006,7 +1006,27 @@ ucxapp COM13 --exec "matter.start light" --exec "trigger.add near cs below 2 do 
 `.\ucxapp --wasm` builds the whole app as WebAssembly (`build/wasm/site`) and serves it on
 `http://127.0.0.1:8098/`. The page is the same as `web.start`, but nothing runs on a server: the app answers the
 page inside the tab, and **Connect module** opens the EVK's serial port with Web Serial (Chrome or Edge,
-115200 baud) and runs `dev.connect webserial`. Module commands, sockets and bridges work as on the PC; host-only parts (serial port list, GNSS/IMU/cellular on PC ports, the terminal UI) do not.
+115200 baud) and runs `dev.connect webserial`. Module commands, sockets and bridges work as on the PC; host-only parts (the serial port list, detection without a port, the terminal UI) do not.
+
+More serial ports than the module's (a GNSS receiver, an IMU, a modem, a PPK2): the port field of `gnss.open`,
+`gnss.detect`, `imu.open`, `imu.detect`, `cell.open`, `cell.detect`, `ppk.open`, `ppk.detect` and `fw.bootloader`
+has a **Pick port** button for the browser's list of serial ports. It shows the likely ones first (u-blox devices
+for GNSS, u-blox and FTDI for a modem, the usual USB-UART bridges for an IMU, the PPK2); cancelling that list, or
+Shift+click, shows every port. The port picked gets a name, `serial1` to `serial3`, which the commands take as a
+port, and a label from its USB ids (`u-blox GNSS, generation 9` for product id 01A9, `FTDI bridge (an EVK)`): a
+page is told the ids and nothing more, not the description or which port of a two-port bridge it is. So the port is
+listened to for a moment at 38400, 9600, 115200 and 460800 baud: a receiver talks unasked (NMEA, UBX), an AT port
+answers `AT`; what it is and its baud rate are added to the label, and the baud rate goes into the form.
+
+The page's address can ask for two things. `?run=<command>` is a first command, shown beside the connect buttons
+and run once the module is connected by a click; a module that connects by itself (the remembered port) asks
+first. `?link=<name>` lets another page of the same site work with the app over the BroadcastChannel
+`ucxapp-<name>`: it hears `{ev:'out'|'evt', data}` (the output and the module's events as text), `{ev:'done',
+data}` (a command's exit code), `{ev:'module', on}`, and for a command of its own `{ev:'ran', run}` or
+`{ev:'busy', run}`; it says `{run:'<command>'}` or `{ask:'module'}`. Its commands are typed into the command line,
+so the log has them, a dangerous one asks as always and `web.*` is refused; `linked: <name>` shows beside the
+buttons. Both are kept for the tab (the page takes its query off the address), as is `?guide=0`, which keeps the
+welcome away.
 Files live in the tab's memory. **Virtual module** needs no hardware: it connects the same `webserial` device to a
 simulated ALMA-W1 with Wi-Fi, Thread and Bluetooth that answers from `app/wasm/valma-w1.json`, the
 `tests/harness/vucx/alma-w1-thread.yaml` test profile (the NORA-W36 and NORA-B26 Thread profiles merged), so every

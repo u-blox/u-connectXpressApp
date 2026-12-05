@@ -15,7 +15,7 @@
     print: t => console.log(t),
     printErr: t => console.warn(t),
     preRun: [m => { mod = m; m.ucxStoreChanged = storeChanged; m.addRunDependency('opfs'); opfsLoad(m).finally(() => m.removeRunDependency('opfs')); }],
-  })).then(m => { M = m; m.ucxSerialWrite = serialWrite; keepAwake(); return m; });
+  })).then(m => { M = m; m.ucxSerialWrite = serialWrite; m.ucxSerialOpen = pickedOpen; m.ucxSerialClose = pickedClose; keepAwake(); return m; });
 
   function otherTab() {
     const show = () => {
@@ -190,6 +190,7 @@
       for (const line of M.UTF8ToString(M._ucxapp_web_local_poll()).split('\n')) {
         const i = line.indexOf('\t');
         if (i > 0) (this.l[line.slice(0, i)] || []).forEach(fn => fn({ data: line.slice(i + 1) }));
+        if (i > 0) tap(line.slice(0, i), line.slice(i + 1));
       }
     }
   }
@@ -197,11 +198,70 @@
     return new URL(url, location.href).pathname === '/events' ? new LocalEvents() : new RealEventSource(url, opts);
   };
 
+  /* ---- what the page's address asks for. ?run=<command>: a first command, run once the module is connected
+     (a click on a connect button says yes to it; a module that connects by itself asks first). ?link=<name>:
+     another page of this site may listen to the app and run commands in it, over the BroadcastChannel
+     'ucxapp-<name>'. It hears {ev:'out'|'evt', data: text}, {ev:'done', data: exit code}, {ev:'module', on},
+     {ev:'ran', run} for a command of its own that started and {ev:'busy', run} for one that could not; it says
+     {run: '<command>'} or {ask: 'module'}. A command from either is typed into the command line, so it is in
+     the log, a dangerous one asks as always, and web.* is refused. ---- */
+  /* kept for the tab: the page takes its query off the address, and the first visit reloads for isolation */
+  if (location.search.length > 1) sessionStorage.setItem('ucxq', location.search);
+  const ASKED = new URLSearchParams(sessionStorage.getItem('ucxq') || '');
+  const line = t => (typeof t === 'string' && t.length <= 200 && !/[\x00-\x1f]/.test(t) ? t.trim() : '');
+  const LINK = /^[a-z0-9-]{1,24}$/.test(ASKED.get('link') || '') && window.BroadcastChannel
+    ? new BroadcastChannel('ucxapp-' + ASKED.get('link')) : null;
+  let first = line(ASKED.get('run')), clicked = false, connecting = false, moduleOn = false;
+
+  /* true when the command line took it: the page runs one command at a time */
+  function type(text) {
+    const cmd = document.getElementById('cmd'), run = document.getElementById('run');
+    if (!M || !cmd || !run || run.disabled || M._ucxapp_web_local_busy()) return false;
+    cmd.value = text;
+    run.click();
+    return true;
+  }
+  function module(on) {
+    moduleOn = on;
+    if (LINK) LINK.postMessage({ ev: 'module', on });
+  }
+  async function runFirst() {
+    const c = first;
+    first = '';
+    const note = document.getElementById('wsrun');
+    if (note) note.remove();
+    if (!c) return;
+    if (!clicked && !(window.ucxAsk && await window.ucxAsk('The link that opened this page asks to run "' + c +
+      '" now that the module is connected.', { ok: 'Run', cancel: true }))) return;
+    for (let i = 0; !type(c) && i < 50; i++) await new Promise(r => setTimeout(r, 100));
+  }
+  /* every event of the app's stream passes here, after the page has had it */
+  function tap(name, data) {
+    if (LINK && (name === 'out' || name === 'evt')) {
+      try { LINK.postMessage({ ev: name, data: JSON.parse(data) }); } catch (e) { /* not text: the page's own */ }
+    }
+    if (name !== 'done') return;
+    if (LINK) LINK.postMessage({ ev: 'done', data: +data });
+    if (connecting) {
+      connecting = false;
+      module(+data === 0 && !!(port || virt));
+      if (moduleOn) runFirst();
+    }
+  }
+  if (LINK) {
+    LINK.onmessage = e => {
+      const d = e.data || {}, c = line(d.run);
+      if (d.ask === 'module') LINK.postMessage({ ev: 'module', on: moduleOn });
+      else if (c) LINK.postMessage({ ev: type(c) ? 'ran' : 'busy', run: c });
+    };
+  }
+
   /* ---- Web Serial: the module's UART ---- */
-  function serialWrite(ptr, len) {
+  function serialWrite(ptr, len, n) {
     const bytes = M.HEAPU8.slice(ptr, ptr + len);
     M._free(ptr);
-    if (virt) virtWrite(bytes);
+    if (n) { if (picked[n] && picked[n].writer) picked[n].writer.write(bytes).catch(e => console.warn('serial write', e)); }
+    else if (virt) virtWrite(bytes);
     else if (writer) writer.write(bytes).catch(e => console.warn('serial write', e));
   }
 
@@ -609,6 +669,206 @@
     return local('POST', '/api/exec?cmd=' + encodeURIComponent(cmd));
   }
 
+  /* ---- more serial ports: a GNSS receiver, an IMU, a modem. The user picks one in a command's port field (the
+     browser's own list of ports), it gets a name, serial1 to serial3, and the app opens it by that name at the
+     baud rate its command asks for (u_port_uart_webserial.c). ---- */
+  const picked = [null, null, null, null];   /* [n] = { port, label, writer, reader, loop, reading, q } */
+  function pickedOpen(n, baud) {
+    const x = picked[n];
+    if (!x) { M._ucxapp_webserial_port_ready(n, -1); return; }
+    x.q = x.q.then(async () => {
+      try {
+        await x.port.open({ baudRate: baud, bufferSize: 65536 });
+      } catch (e) {
+        console.warn('serial' + n + ' open', e);
+        M._ucxapp_webserial_port_ready(n, -1);
+        return;
+      }
+      x.writer = x.port.writable.getWriter();
+      x.reading = true;
+      M._ucxapp_webserial_port_ready(n, 1);
+      x.loop = (async () => {
+        while (x.reading && x.port.readable) {
+          x.reader = x.port.readable.getReader();
+          try {
+            for (;;) {
+              const { value, done } = await x.reader.read();
+              if (done) break;
+              if (value && value.length) {
+                const p = M._malloc(value.length);
+                M.HEAPU8.set(value, p);
+                M._ucxapp_webserial_port_rx(n, p, value.length);
+                M._free(p);
+              }
+            }
+          } catch (e) {
+            if (x.reading) console.warn('serial' + n + ' read', e);   /* an overrun: the port has a new stream */
+          } finally {
+            x.reader.releaseLock();
+            x.reader = null;
+          }
+        }
+        if (x.reading) { x.reading = false; M._ucxapp_webserial_port_ready(n, 0); }   /* unplugged */
+      })();
+    });
+  }
+  function pickedClose(n) {
+    const x = picked[n];
+    if (!x) return;
+    x.q = x.q.then(async () => {
+      const step = async f => { try { await f(); } catch (e) { /* a lost port rejects: it is closed all the same */ } };
+      x.reading = false;
+      if (x.reader) await step(() => x.reader.cancel());
+      if (x.loop) await step(() => x.loop);
+      if (x.writer) { await step(() => x.writer.close()); await step(() => x.writer.releaseLock()); }
+      x.writer = x.loop = null;
+      await step(() => x.port.close());
+    });
+  }
+  /* What a port's USB ids say of it, as ucxapp.py's detector reads them. A page is told the ids and nothing
+     more: not the description, the serial number or which port of a two-port bridge it is. */
+  const UBLOX = 0x1546, FTDI = 0x0403;
+  function portKind(info) {
+    const v = info.usbVendorId, pr = info.usbProductId, hex = n => (n || 0).toString(16).padStart(4, '0');
+    if (v === UBLOX && pr >= 0x01A4 && pr <= 0x01A9) return 'u-blox GNSS, generation ' + (pr - 0x01A0);
+    if (v === UBLOX) return 'u-blox ' + hex(pr);
+    if (v === FTDI && EVK_FILTERS.some(f => f.usbProductId === pr)) return 'FTDI bridge (an EVK)';
+    if (v === 0x1915 && pr === 0xC00A) return 'PPK2';
+    return v ? 'USB ' + hex(v) + ':' + hex(pr) : 'a serial port';
+  }
+  /* The ports a command's field is most likely for come first; cancelling that list, or Shift, shows all. */
+  function portFilters(cmd) {
+    if (/^gnss\./.test(cmd)) return [{ usbVendorId: UBLOX }];
+    if (/^cell\./.test(cmd)) return [{ usbVendorId: UBLOX }, { usbVendorId: FTDI }];
+    if (/^ppk\./.test(cmd)) return [{ usbVendorId: 0x1915, usbProductId: 0xC00A }];
+    /* an IMU sits behind a USB-UART bridge: WCH (CH340), Silicon Labs (CP210x), FTDI, Prolific */
+    if (/^imu\./.test(cmd)) return [0x1A86, 0x10C4, FTDI, 0x067B].map(usbVendorId => ({ usbVendorId }));
+    if (/^fw\./.test(cmd)) return EVK_FILTERS;
+    return null;
+  }
+  /* What the ids cannot say, a second of listening can: a receiver talks unasked (NMEA, UBX), an AT port answers
+     AT. Tried at the usual baud rates; the first that makes sense is the port's. null for a port that is silent. */
+  const LISTEN_BAUDS = [38400, 9600, 115200, 460800];
+  async function listen(p, baud, ask) {
+    let reader = null, got = new Uint8Array(0);
+    try {
+      await p.open({ baudRate: baud, bufferSize: 65536 });
+      if (ask) {
+        const w = p.writable.getWriter();
+        await w.write(new TextEncoder().encode('AT\r'));
+        w.releaseLock();
+      }
+      reader = p.readable.getReader();
+      const end = Date.now() + (ask ? 600 : 1200);
+      while (Date.now() < end && got.length < 4096) {
+        const left = end - Date.now();
+        const r = await Promise.race([reader.read(), new Promise(res => setTimeout(() => res(null), left))]);
+        if (!r || r.done) break;
+        const all = new Uint8Array(got.length + r.value.length);
+        all.set(got); all.set(r.value, got.length);
+        got = all;
+      }
+    } catch (e) {
+      got = new Uint8Array(0);   /* busy, or lost: nothing is known of it */
+    }
+    try { if (reader) { await reader.cancel(); reader.releaseLock(); } } catch (e) { /* closing */ }
+    try { await p.close(); } catch (e) { /* not open */ }
+    const text = new TextDecoder('latin1').decode(got);
+    if (/\$(G[A-Z]|P)[A-Z]{3},[^\r\n]*\*[0-9A-F]{2}/.test(text)) return 'NMEA';
+    if (/\xB5\x62[\s\S]{6}/.test(text)) return 'UBX';
+    if (ask && /(^|\r|\n)OK\r/.test(text)) return 'AT';
+    return null;
+  }
+  async function portTalks(p) {
+    for (const baud of LISTEN_BAUDS) {
+      const what = await listen(p, baud, false);
+      if (what) return { what, baud };
+    }
+    return await listen(p, 115200, true) ? { what: 'AT', baud: 115200 } : null;
+  }
+  /* The browser's list of ports; the one picked gets the first free name, or the name it had, is listened to, and
+     the baud rate found goes into the form's baud field when that is empty. */
+  async function pickPort(input, e) {
+    const form = input.closest('.c'), name = form && form.querySelector('b'), btn = e && e.currentTarget;
+    const filters = !(e && e.shiftKey) && portFilters(name ? name.textContent : '');
+    let p;
+    try {
+      p = await navigator.serial.requestPort(filters ? { filters } : {});
+    } catch (err) {
+      if (!filters) return;   /* none picked */
+      try { p = await navigator.serial.requestPort({}); } catch (err2) { return; }
+    }
+    if (p === port) {
+      (window.ucxAsk || alert)('That is the module\'s port: it is the one Connect module has open.');
+      return;
+    }
+    let n = picked.findIndex(x => x && x.port === p);
+    if (n < 0) n = picked.findIndex((x, i) => i > 0 && !x);
+    if (n < 0) {
+      (window.ucxAsk || alert)('Three ports are picked already (serial1 to serial3): reload the page to pick others.');
+      return;
+    }
+    const fresh = !picked[n];
+    picked[n] = picked[n] || { port: p, label: portKind(p.getInfo()), q: Promise.resolve() };
+    input.value = 'serial' + n;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    portList();
+    if (!fresh || picked[n].writer) return;   /* known already, or open in the app */
+    if (btn) { btn.disabled = true; btn.textContent = 'Listening...'; }
+    const x = picked[n];
+    let talks = null;
+    x.q = x.q.then(async () => { talks = await portTalks(p); });
+    await x.q;
+    if (btn) { btn.disabled = false; btn.textContent = 'Pick port'; }
+    x.label += talks ? ': ' + talks.what + ' at ' + talks.baud + ' baud' : ': silent';
+    portList();
+    const baud = form && [...form.querySelectorAll('input')].find(i => /^baud/.test(i.placeholder || ''));
+    if (talks && baud && !baud.value) {
+      baud.value = String(talks.baud);
+      baud.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    input.title = 'serial' + n + ': ' + x.label;
+  }
+  function portList() {
+    let list = document.getElementById('wsports');
+    if (!list) {
+      list = document.createElement('datalist');
+      list.id = 'wsports';
+      document.body.appendChild(list);
+    }
+    list.replaceChildren(...picked.map((x, n) => x && new Option(x.label, 'serial' + n)).filter(Boolean));
+  }
+  /* The commands whose port is a serial port of this computer (elsewhere a port is a TCP or UDP one): the port
+     field of their form gets the picked ports as its list and a button for the browser's list. */
+  const SERIAL_CMDS = /^((gnss|imu|cell|ppk)\.(open|detect)|fw\.bootloader)$/;
+  function portFields() {
+    if (!navigator.serial) return;
+    const dress = () => {
+      for (const form of document.querySelectorAll('.c:not([data-wsp])')) {
+        const name = form.querySelector('b');
+        const input = name && SERIAL_CMDS.test(name.textContent) &&
+          [...form.querySelectorAll('input')].find(i => /^port\b/.test(i.placeholder || ''));
+        if (!name) continue;
+        form.dataset.wsp = '1';
+        if (!input) continue;
+        input.dataset.wsp = '1';
+        input.setAttribute('list', 'wsports');
+        const pick = document.createElement('button');
+        pick.type = 'button';
+        pick.className = 'wspick';
+        pick.textContent = 'Pick port';
+        pick.title = 'Pick a serial port from the browser\'s list (a GNSS receiver, an IMU, a modem): it gets a ' +
+          'name, serial1 to serial3, for this field, and is listened to for what it is and its baud rate. The list ' +
+          'shows the likely ports first; Shift+click shows every serial port';
+        pick.style.cssText = 'margin-left:0;flex:0 0 auto';
+        pick.onclick = e => pickPort(input, e);
+        input.before(pick);
+      }
+    };
+    new MutationObserver(dress).observe(document.body, { childList: true, subtree: true });
+    dress();
+  }
+
   function connected(yes) {
     document.getElementById('wsc').textContent = yes ? 'Disconnect module' : 'Connect module';
     document.getElementById('wsv').hidden = yes;
@@ -623,6 +883,7 @@
     M._ucxapp_webserial_ready(1);
     if (quiet) return exec('dev.connect webserial');   /* the caller's own command is about to run */
     const cmd = document.getElementById('cmd'), run = document.getElementById('run');
+    connecting = true;   /* its 'done' says whether the module is there (tap) */
     if (cmd && run) { cmd.value = 'dev.connect webserial'; run.click(); } else exec('dev.connect webserial');
   }
 
@@ -635,6 +896,8 @@
     port = writer = virt = null;
     M._ucxapp_webserial_ready(0);
     connected(false);
+    connecting = false;
+    if (moduleOn) module(false);
     /* a command still running on the dead port (dev.summary times out) answers 409: retry until it is
        queued, then wait until it has run; the next connect waits for this so it finds the module closed */
     const wait = () => new Promise(r => setTimeout(r, 100));
@@ -727,6 +990,7 @@
   /* The picker shows the known EVKs; Shift+click, or cancelling it and asking for all, lists every serial port. */
   async function connect(e) {
     if (port || virt) return disconnect(true);
+    clicked = true;
     if (!navigator.serial) {
       (window.ucxAsk || alert)(noSerialReason());
       return;
@@ -826,8 +1090,17 @@
     }
     pick.onchange = () => { pick.title = VIRTUAL.find(v => v[0] === pick.value)[2]; };
     addButton('wsv', 'Virtual module', 'No hardware: a simulated module with the radios picked next to it',
-      () => connectVirtual(pick.value));
+      () => { clicked = true; connectVirtual(pick.value); });
     files.parentNode.insertBefore(pick, files);
+    if (first || LINK) {
+      const note = document.createElement('span');
+      note.id = first ? 'wsrun' : 'wslink';
+      note.textContent = first ? 'on connect: ' + first : 'linked: ' + ASKED.get('link');
+      note.title = first ? 'The link that opened this page asks to run this once the module is connected'
+        : 'Another page of this site listens to this app and may run commands in it';
+      note.style.cssText = 'color:#b45309;font-size:12px;margin:0 6px';
+      files.parentNode.insertBefore(note, files);
+    }
     if (reason) {
       const note = document.createElement('span');
       note.id = 'wsnote';
@@ -836,6 +1109,7 @@
       files.parentNode.insertBefore(note, files);
       if (window.isSecureContext) connectVirtual(pick.value);   /* nothing else works here: start without a click */
     }
+    portFields();
     if (navigator.serial) {
       navigator.serial.addEventListener('disconnect', e => { if (e.target === port) disconnect(); });
       navigator.serial.addEventListener('connect', reopen);   /* the remembered EVK plugged back in */

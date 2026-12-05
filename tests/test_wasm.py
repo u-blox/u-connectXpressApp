@@ -657,6 +657,196 @@ def test_no_web_serial_starts_the_virtual_module(site):
     assert not js_errors, js_errors
 
 
+def test_a_link_lets_another_page_of_the_site_run_commands_and_hear_them(site):
+    """?link=<name>: another page of the same site hears the app's output and whether it has a module, and runs
+    commands in it over the BroadcastChannel 'ucxapp-<name>'; they are typed into the command line, so the log has
+    them, and web.* stays refused. The link outlasts the page taking its query off the address. Without ?link the
+    channel is not there. ?guide=0 keeps the welcome away."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no browser: {exc}")
+        ctx = browser.new_context()
+        other = ctx.new_page()
+        other.goto(site + "manifest.webmanifest")     # any address of the site: the channel is the origin's
+        other.evaluate("""() => { window.got = []; window.ch = new BroadcastChannel('ucxapp-bench');
+                                  window.ch.onmessage = e => window.got.push(e.data); }""")
+        page = ctx.new_page()
+        page.add_init_script(FAKE_SERIAL)
+        js_errors = []
+        page.on("pageerror", lambda exc: js_errors.append(str(exc)))
+        page.goto(site + "?link=bench&guide=0")
+        page.wait_for_selector("#st.ok", timeout=30000)
+        assert page.inner_text("#wslink") == "linked: bench" and page.locator(".gd").count() == 0
+        other.evaluate("window.ch.postMessage({ask: 'module'})")
+        other.wait_for_function("window.got.some(d => d.ev === 'module' && d.on === false)", timeout=10000)
+        page.click("#wsv")
+        other.wait_for_function("window.got.some(d => d.ev === 'module' && d.on === true)", timeout=60000)
+        # while the app runs a command of its own (the summary after a connect) another is told it is busy
+        other.evaluate("""async () => {
+            for (let k = 0; k < 100; k++) {
+                window.got = [];
+                window.ch.postMessage({run: 'at +UBTD=0,1,1000'});
+                await new Promise(r => setTimeout(r, 300));
+                if (!window.got.some(d => d.ev === 'busy')) return;
+            }
+        }""")
+        other.wait_for_function("window.got.some(d => d.ev === 'done')", timeout=30000)
+        got = other.evaluate("window.got")
+        assert got[0] == {"ev": "ran", "run": "at +UBTD=0,1,1000"} and got[-1] == {"ev": "done", "data": 0}
+        assert '+UBTD:C0FFEE001122p,-50,"vucx-hrs"' in "".join(d["data"] for d in got if d["ev"] == "out")
+        assert "> at ..." in page.inner_text("#out"), "typed into the command line: the log has it"
+        # what is not a command line is not typed, and the page's own rule for web.* holds
+        other.evaluate("""() => { window.got = []; window.ch.postMessage({run: 'dev.summary\\nfw.update'});
+                                  window.ch.postMessage({run: 7}); window.ch.postMessage({run: 'web.stop'}); }""")
+        other.wait_for_function("window.got.some(d => d.ev === 'ran' && d.run === 'web.stop')", timeout=10000)
+        page.wait_for_function("document.getElementById('out').innerText.toLowerCase().includes('error 400')", timeout=10000)
+        assert "fw.update" not in page.inner_text("#out")
+        page.click("#wsc")
+        other.wait_for_function("window.got.some(d => d.ev === 'module' && d.on === false)", timeout=30000)
+        # no link asked for: nobody is told anything
+        page.evaluate("sessionStorage.removeItem('ucxq')")
+        page.goto(site)
+        page.wait_for_selector("#st.ok", timeout=30000)
+        assert page.locator("#wslink").count() == 0
+        other.evaluate("window.got = []; window.ch.postMessage({ask: 'module'})")
+        other.wait_for_timeout(500)
+        assert other.evaluate("window.got") == []
+        browser.close()
+    assert not js_errors, js_errors
+
+
+def test_a_first_command_from_the_address_runs_once_the_module_is_connected(site):
+    """?run=<command>: shown beside the connect buttons, and run once after the module is connected by a click.
+    A module that connects by itself (the remembered port) asks first, and No runs nothing."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.add_init_script(FAKE_SERIAL)
+        js_errors = []
+        page.on("pageerror", lambda exc: js_errors.append(str(exc)))
+        page.goto(site + "?run=usecase.tool&guide=0")
+        page.wait_for_selector("#st.ok", timeout=30000)
+        assert page.inner_text("#wsrun") == "on connect: usecase.tool"
+        assert "usecase.tool" not in page.inner_text("#out")
+        page.click("#wsc")
+        page.wait_for_function("document.getElementById('out').innerText.includes('> usecase.tool')", timeout=60000)
+        assert page.locator("#wsrun").count() == 0
+        page.wait_for_function("!document.getElementById('run').disabled", timeout=60000)
+        # the port is remembered: after a reload it connects with no click, and the command asks
+        page.reload()
+        page.wait_for_selector("#qd[open]", timeout=60000)
+        assert 'asks to run "usecase.tool"' in page.inner_text("#qt")
+        page.click("#qn")
+        page.wait_for_timeout(500)
+        assert "usecase.tool" not in page.inner_text("#out")
+        page.click("#wsc")
+        browser.close()
+    assert not js_errors, js_errors
+
+
+GNSS_PORT = """
+(() => {
+  /* a second port, a receiver: asked for without the EVKs' filter, it sends a position while it is open */
+  const evk = navigator.serial.requestPort;
+  let push = null, timer = null, isOpen = false, rd, wr;
+  window.__gnss = { opens: [], tx: '' };
+  const gnss = {
+    get readable() { return rd; }, get writable() { return wr; },
+    open: async o => {
+      if (isOpen) throw new DOMException('The port is already open.', 'InvalidStateError');
+      isOpen = true;
+      window.__gnss.opens.push(o.baudRate);
+      rd = new ReadableStream({ start(c) { push = c; }, cancel() { clearInterval(timer); } });
+      wr = new WritableStream({ write(chunk) { window.__gnss.tx += new TextDecoder().decode(chunk); } });
+      timer = setInterval(() => { try { push.enqueue(new TextEncoder().encode(GGA)); } catch (e) { clearInterval(timer); } }, 100);
+    },
+    close: async () => { clearInterval(timer); isOpen = false; },
+    getInfo: () => ({ usbVendorId: 0x1546, usbProductId: 0x01a9 }),
+  };
+  window.__gnss.asked = [];
+  navigator.serial.requestPort = async options => {
+    const forEvk = !!(options && options.filters && options.filters.some(f => f.usbVendorId === 0x0403));
+    if (!forEvk) window.__gnss.asked.push(options && options.filters ? options.filters : null);
+    return forEvk ? evk(options) : gnss;
+  };
+})();
+"""
+
+
+def test_a_port_picked_on_the_page_is_opened_by_its_name(site):
+    """More than the module's port: a command's port field has a button for the browser's list of serial ports;
+    for a GNSS command it lists u-blox devices first. The port picked gets a name (serial1) and a label from its
+    USB ids, is listened to for what it sends and at which baud rate, which goes into the form, and the app opens
+    it by its name at the baud rate asked for. A GNSS receiver on it is read as on a PC, and closing it lets it be
+    opened again."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    body = "GPGGA,120000.00,5536.0000,N,01300.0000,E,1,10,0.9,20.0,M,35.0,M,,"
+    check = 0
+    for ch in body:
+        check ^= ord(ch)
+    gga = f"${body}*{check:02X}\\r\\n"
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as exc:
+            pytest.skip(f"no browser: {exc}")
+        page = browser.new_page()
+        page.add_init_script(FAKE_SERIAL)
+        page.add_init_script(f"const GGA = '{gga}';" + GNSS_PORT)
+        js_errors = []
+        page.on("pageerror", lambda exc: js_errors.append(str(exc)))
+        page.goto(site + "?guide=0")
+        page.wait_for_selector("#st.ok", timeout=30000)
+        page.wait_for_selector("summary:has-text('gnss')")
+        page.click("summary:has-text('gnss')")
+        form = page.locator(".c", has=page.locator("b", has_text=re.compile(r"^gnss\.open$")))
+        form.locator("button.wspick").click()
+        field = form.locator("input[data-wsp]")
+        page.wait_for_function("(document.querySelector('#wsports option') || {label: ''}).label.includes(' baud')",
+                               timeout=20000)
+        assert field.input_value() == "serial1"
+        assert page.evaluate("window.__gnss.asked") == [[{"usbVendorId": 0x1546}]]
+        assert page.evaluate("[...document.querySelectorAll('#wsports option')].map(o => o.value + ' ' + o.label)") == [
+            "serial1 u-blox GNSS, generation 9: NMEA at 38400 baud"]
+        assert form.locator("input").nth(1).input_value() == "38400", "the baud rate it was heard at"
+        assert form.locator("button.wspick").inner_text() == "Pick port"
+        run(page, "gnss.open serial1 9600")
+        page.wait_for_function("window.__gnss.opens.includes(9600)", timeout=30000)
+        page.wait_for_function("!document.getElementById('run').disabled", timeout=60000)
+        page.wait_for_timeout(1500)     # a second of the receiver's sentences
+        run(page, "gnss.status")
+        page.wait_for_function("document.getElementById('out').innerText.includes('55.6000000')", timeout=30000)
+        run(page, "gnss.close")
+        page.wait_for_function("!document.getElementById('run').disabled", timeout=60000)
+        opens = page.evaluate("window.__gnss.opens.length")
+        run(page, "gnss.open serial1 9600")
+        page.wait_for_function(f"window.__gnss.opens.length > {opens}", timeout=30000)
+        # the other commands with a serial port have the button too; a TCP port is not one
+        has = """name => { const f = [...document.querySelectorAll('.c')].find(c => c.querySelector('b') &&
+                             c.querySelector('b').textContent === name);
+                           return f ? f.querySelectorAll('button.wspick').length : -1; }"""
+        for group in ("imu", "cell", "ppk", "sock"):
+            page.click(f"summary:text-is('{group}')")
+        page.wait_for_function("(" + has + ")('sock.connect') === 0", timeout=10000)
+        for name in ("gnss.detect", "imu.open", "imu.detect", "cell.open", "cell.detect", "ppk.open"):
+            assert page.evaluate(has, name) == 1, name
+        for name in ("sock.connect", "cell.connect", "gnss.status"):
+            assert page.evaluate(has, name) == 0, name
+        # a name nothing was picked for does not open
+        run(page, "imu.open serial2 115200")
+        page.wait_for_function("!document.getElementById('run').disabled", timeout=60000)
+        assert page.locator(".blk .badge.bad").count() >= 1
+        browser.close()
+    assert not js_errors, js_errors
+
+
 def test_first_visit_on_a_host_without_headers_isolates_itself():
     """GitHub Pages sets no COOP/COEP: on the first visit the service worker takes the page, which reloads once,
     isolated, and the app starts."""

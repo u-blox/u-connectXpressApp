@@ -6,6 +6,7 @@
   const realFetch = window.fetch.bind(window), RealEventSource = window.EventSource;
   let M = null, port = null, writer = null, reader = null, loop = null, reading = false, virt = null, opening = false, closing = null;
   const LAST_PORT = 'ucxapp.lastPort';
+  const LAST_VIRTUAL = 'ucxapp.lastVirtual';   /* the virtual module last connected, reopened at load as an EVK is */
 
   /* Without cross-origin isolation (first visit, before the service worker reloads the page) threads cannot start.
      One tab at a time (Web Locks): two would share the serial port and overwrite each other's storage/. */
@@ -890,7 +891,10 @@
   /* The app sees a dead port first (writes fail, reads end), then dev.disconnect closes its side. */
   async function disconnect(forget) {
     if (!port && !virt) return;
-    if (forget === true && port) localStorage.removeItem(LAST_PORT);
+    if (forget === true) {
+      if (port) localStorage.removeItem(LAST_PORT);
+      localStorage.removeItem(LAST_VIRTUAL);
+    }
     const p = port, w = writer;
     reading = false;
     port = writer = virt = null;
@@ -928,6 +932,7 @@
       (window.ucxAsk || alert)('Could not load the virtual module: ' + e.message);
       return;
     }
+    if (!quiet) localStorage.setItem(LAST_VIRTUAL, file);   /* not the demo's: it borrows one for a run */
     await devConnect(quiet);
   }
 
@@ -935,6 +940,7 @@
     await closing;   /* a close still under way holds the port: opening it now fails with 'already open' */
     await p.open({ baudRate: 115200, bufferSize: 65536 });
     port = p;
+    localStorage.removeItem(LAST_VIRTUAL);
     const ports = await navigator.serial.getPorts(), info = p.getInfo();
     localStorage.setItem(LAST_PORT, JSON.stringify({ index: ports.indexOf(p), vid: info.usbVendorId,
       pid: info.usbProductId }));
@@ -1109,6 +1115,13 @@
       files.parentNode.insertBefore(note, files);
       if (window.isSecureContext) connectVirtual(pick.value);   /* nothing else works here: start without a click */
     }
+    const lastVirtual = localStorage.getItem(LAST_VIRTUAL);
+    const wantVirtual = !reason && VIRTUAL.some(v => v[0] === lastVirtual);
+    if (wantVirtual) {
+      pick.value = lastVirtual;
+      pick.onchange();
+      connectVirtual(lastVirtual);
+    }
     portFields();
     if (navigator.serial) {
       navigator.serial.addEventListener('disconnect', e => { if (e.target === port) disconnect(); });
@@ -1117,7 +1130,7 @@
         reading = false;
         try { if (reader) reader.cancel(); if (writer) writer.releaseLock(); if (port) port.close(); } catch (e) { /* unloading */ }
       });
-      reopen();
+      if (!wantVirtual) reopen();
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addButtons);

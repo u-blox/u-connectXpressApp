@@ -1027,6 +1027,11 @@ data}` (a command's exit code), `{ev:'module', on}`, and for a command of its ow
 so the log has them, a dangerous one asks as always and `web.*` is refused; `linked: <name>` shows beside the
 buttons. Both are kept for the tab (the page takes its query off the address), as is `?guide=0`, which keeps the
 welcome away.
+The page remembers what was connected: the last module, an EVK or a virtual one (which), is opened again at load
+(**Disconnect module** forgets it), and each radio or device of the quick connect row that was up (Wi-Fi, BLE,
+Thread, GNSS, IMU) has its autoconnect turned on, as if its button had been clicked; its close command
+(`wifi.disconnect`, `bt.disconnect`, `thread.stop`, `gnss.close`, `imu.close`, clicked or typed) turns it off. A
+remembered GNSS or IMU is opened once a load, when the module is there (or after 10 s without one).
 Files live in the tab's memory. **Virtual module** needs no hardware: it connects the same `webserial` device to a
 simulated ALMA-W1 with Wi-Fi, Thread and Bluetooth that answers from `app/wasm/valma-w1.json`, the
 `tests/harness/vucx/alma-w1-thread.yaml` test profile (the NORA-W36 and NORA-B26 Thread profiles merged), so every

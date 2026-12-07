@@ -190,7 +190,7 @@ def _read_until(lines, seen, pattern, timeout):
 @pytest.mark.parametrize("before", ["hub-network", "other-network", "profile-auto-while-commissioning"])
 def test_matter_hub_commissions_the_node_whatever_wifi_it_is_on(app_exe, port_a, plugin, tmp_path, matter_hub,
                                                                 before):
-    """The i.MX 93 hub's chip-tool commissions the node over Bluetooth LE onto the hub's access point while the
+    """The i.MX 91/93 hub's chip-tool commissions the node over Bluetooth LE onto the hub's access point while the
     module is already on that network, on another one, or while wifi.profile.auto runs beside the commissioning:
     the node takes the module off whatever it is on (the module refused the new network with -15 before). Then
     the hub switches the light over the network and reads it back."""
@@ -210,8 +210,9 @@ def test_matter_hub_commissions_the_node_whatever_wifi_it_is_on(app_exe, port_a,
             if on[1].strip() == ssid:
                 pytest.skip(f"the saved Wi-Fi is the hub's own network {ssid}: set UCX_WIFI_SSID to another one")
         manual = re.search(r"manual code: ([\d-]{13})\n", seen)
-        assert manual, seen
-        matter_hub.pair_start(node_id, manual[1], ssid, passphrase)
+        discriminator = re.search(r"\[matter\] .*discriminator (\d+)", seen)
+        assert manual and discriminator, seen
+        matter_hub.pair_start(node_id, manual[1], ssid, passphrase, discriminator[1])
         if racing:
             node.stdin.write(racing + "\n")   # the app joins its saved network while the hub commissions the node
             node.stdin.flush()

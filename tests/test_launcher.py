@@ -403,6 +403,31 @@ def test_detect_finds_the_matter_hub_by_its_console_prompt(monkeypatch, capsys):
     assert ucxapp.detect("ucxapp.exe")["UCX_MATTER_HUB"] == "COM60"
     assert "  COM60 u-blox-hub-e83d" in capsys.readouterr().out
 
+
+def test_find_matter_hub_asks_a_ch342_port_windows_gives_no_location(monkeypatch):
+    """Windows reports no USB location for the CH342's first port (the i.MX 91 console); the second is never asked."""
+    import types
+
+    import serial
+    from serial.tools import list_ports as lp
+
+    def port(device, location, vid=0x1A86, pid=0x55D2):
+        return types.SimpleNamespace(device=device, location=location, vid=vid, pid=pid)
+
+    monkeypatch.setattr(lp, "comports", lambda: [port("COM57", "1-2.2.4:x.2"), port("COM58", None),
+                                                 port("COM81", None, 0x0403, 0x6011)])
+    asked = []
+
+    class Console(_FakeConsole):
+        def write(self, data):
+            asked.append(self.port)
+            self.out += b"\r\r\nu-blox-hub-acc2 login: "
+
+    monkeypatch.setattr(serial, "Serial", Console)
+    assert ucxapp.find_matter_hub() == ("COM58", "u-blox-hub-acc2")
+    assert asked == ["COM58"]
+
+
 class _FakeConsole:
     """A board console: echoes each line, answers with coloured text and a prompt."""
 

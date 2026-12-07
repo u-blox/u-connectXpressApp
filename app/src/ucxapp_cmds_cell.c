@@ -51,6 +51,17 @@ static uint32_t gLinkSinceMs;
 
 enum { AT_OK = 0, AT_ERROR = 1, AT_TIMEOUT = -1 };
 
+/* Drops what a port has waiting: until it is quiet for quietMs, and at most 300 ms, so that a port that never stops
+ * talking (a log channel picked by mistake) does not hold the command forever. */
+static void drain(uPortUartHandle_t h, int32_t quietMs)
+{
+    uint8_t scratch[64];
+    uint32_t start = ucxapp_platform_tick_ms();
+
+    while (ucxapp_platform_tick_ms() - start < 300u && ucxapp_uart_read(h, scratch, sizeof(scratch), quietMs) > 0) {
+    }
+}
+
 /* Sends one command and collects the reply until OK/ERROR; keeps reading extraMs after OK for URC lines, or until
  * "until" has been seen untilCount times. A NULL cmd sends nothing: the reply to what was sent before. */
 static int atCmdUntil(const char *cmd, char *resp, size_t size, int32_t timeoutMs, int32_t extraMs, const char *until,
@@ -63,9 +74,7 @@ static int atCmdUntil(const char *cmd, char *resp, size_t size, int32_t timeoutM
 
     resp[0] = '\0';
     if (cmd != NULL) {
-        while (ucxapp_uart_read(gUart, scratch, sizeof(scratch), 10) > 0) {
-            /* drop stale bytes */
-        }
+        drain(gUart, 10);
         char line[320];
         int len = snprintf(line, sizeof(line), "%s\r", cmd);
         if (len <= 0 || (size_t)len >= sizeof(line) || ucxapp_uart_write(gUart, (const uint8_t *)line, (size_t)len) < 0) {
@@ -129,9 +138,7 @@ static int atPrompt(const char *cmd, const uint8_t *data, size_t len, char *resp
     bool prompt = false;
     int n = snprintf(line, sizeof(line), "%s\r", cmd);
 
-    while (ucxapp_uart_read(gUart, scratch, sizeof(scratch), 10) > 0) {
-        /* drop stale bytes */
-    }
+    drain(gUart, 10);
     if (n <= 0 || (size_t)n >= sizeof(line) || ucxapp_uart_write(gUart, (const uint8_t *)line, (size_t)n) < 0) {
         return AT_TIMEOUT;
     }
@@ -404,17 +411,13 @@ static const char *xplrPowerOn(const ucxapp_serial_port_t *ports, int count, con
                                               : "  %s: XPLR-IOT-1 shell, power cycling the SARA-R5\n", sp->name);
                 (void)ucxapp_uart_write(h, (const uint8_t *)kOff, sizeof(kOff) - 1);
                 ucxapp_platform_sleep_ms(XPLR_SARA_OFF_MS);
-                while (ucxapp_uart_read(h, scratch, sizeof(scratch), 300) > 0) {
-                    /* let the shell finish its reply */
-                }
+                drain(h, 300);   /* let the shell finish its reply */
             } else {
                 ucxapp_print("  %s: XPLR-IOT-1 shell, powering the SARA-R5 on\n", sp->name);
             }
             if (mode != XPLR_OFF) {
                 (void)ucxapp_uart_write(h, (const uint8_t *)kCmd, sizeof(kCmd) - 1);
-                while (ucxapp_uart_read(h, scratch, sizeof(scratch), 300) > 0) {
-                    /* let the shell finish its reply */
-                }
+                drain(h, 300);   /* let the shell finish its reply */
             }
         }
         ucxapp_uart_close(h);
@@ -1651,10 +1654,9 @@ static int cmdMqttConnect(ucxapp_t *app, int argc, char *argv[])
     if (!mqttReady()) {
         return UCXAPP_ERR_FAILED;
     }
-    if (gMqtt) {
-        (void)mqttOp("AT+UMQTTC=0", 0, 5000);
-        gMqtt = false;
-    }
+    /* always out first: a session left by an app that ended (a reload) makes the modem refuse new settings */
+    (void)mqttOp("AT+UMQTTC=0", 0, gMqtt ? 5000 : 1500);
+    gMqtt = false;
     char resp[RESP_SIZE];
     snprintf(cmd, sizeof(cmd), "AT+UMQTT=0,\"%s\"", id);
     bool ok = atCmd(cmd, resp, sizeof(resp), 5000, 0) == AT_OK;
@@ -2192,8 +2194,6 @@ bool ucxapp_cell_relink(void)
 /* Guard time, +++, guard time: takes a modem out of transparent mode (the socket stays open). */
 static bool escapeDataMode(const char *port, int32_t baud)
 {
-    uint8_t buf[32];
-
     gUart = ucxapp_uart_open(port, baud);
     if (gUart == NULL) {
         return false;
@@ -2201,9 +2201,7 @@ static bool escapeDataMode(const char *port, int32_t baud)
     U_CX_PORT_SLEEP_MS(1200);
     (void)ucxapp_uart_write(gUart, (const uint8_t *)"+++", 3);
     U_CX_PORT_SLEEP_MS(1200);
-    while (ucxapp_uart_read(gUart, buf, sizeof(buf), 50) > 0) {
-        /* drop the OK */
-    }
+    drain(gUart, 50);   /* drop the OK */
     ucxapp_uart_close(gUart);
     gUart = NULL;
     return true;

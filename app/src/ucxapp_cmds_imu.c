@@ -362,6 +362,13 @@ static int detect(const char *only, bool virt, char *outPort, size_t outSize, in
             map[n++] = i;
         }
     }
+    /* a named port the platform does not list (one picked on the browser's page) is tried all the same */
+    if (only != NULL && !onlyVirt && n == 0 && count >= 0 && count < 32) {
+        memset(&ports[count], 0, sizeof(ports[count]));
+        snprintf(ports[count].name, sizeof(ports[count].name), "%s", only);
+        snprintf(names[n], sizeof(names[n]), "%.31s", only);
+        map[n++] = count;
+    }
     ucxapp_stream_probe_ports((const char (*)[32])names, n, probeEntry, results, sizeof(results[0]), hits);
 
     for (int k = 0; k < n; k++) {

@@ -205,7 +205,14 @@
      'ucxapp-<name>'. It hears {ev:'out'|'evt', data: text}, {ev:'done', data: exit code}, {ev:'module', on},
      {ev:'ran', run} for a command of its own that started and {ev:'busy', run} for one that could not; it says
      {run: '<command>'} or {ask: 'module'}. A command from either is typed into the command line, so it is in
-     the log, a dangerous one asks as always, and web.* is refused. ---- */
+     the log, a dangerous one asks as always, and web.* is refused. A page that has the app in a frame, out of
+     sight, connects for it: {connect: {index, vid, pid}} opens a serial port the site was granted (that page
+     showed the browser's list; the port is found as the remembered one is), {connect: 'virtual'} or one of the
+     virtual modules' files a virtual module, {disconnect: true} is the Disconnect button. The answer is
+     {ev:'module', on}, with why when a port did not open. {port: {index, vid, pid}} gives another granted port
+     (a GNSS receiver, an IMU, a modem) a name for a command, as a command's Pick port does: the answer is
+     {ev:'port', name: 'serial1', label, what, baud} (what it was heard to be, null when silent) or
+     {ev:'port', why}. ---- */
   /* kept for the tab: the page takes its query off the address, and the first visit reloads for isolation */
   if (location.search.length > 1) sessionStorage.setItem('ucxq', location.search);
   const ASKED = new URLSearchParams(sessionStorage.getItem('ucxq') || '');
@@ -253,6 +260,9 @@
     LINK.onmessage = e => {
       const d = e.data || {}, c = line(d.run);
       if (d.ask === 'module') LINK.postMessage({ ev: 'module', on: moduleOn });
+      else if (d.connect) linkConnect(d.connect);
+      else if (d.port) linkPort(d.port);
+      else if (d.disconnect === true) disconnect(true);
       else if (c) LINK.postMessage({ ev: type(c) ? 'ran' : 'busy', run: c });
     };
   }
@@ -787,6 +797,26 @@
     }
     return await listen(p, 115200, true) ? { what: 'AT', baud: 115200 } : null;
   }
+  /* A port of this site gets the first free name, serial1 to serial3, or the name it had, and one that is new is
+     listened to for what it is. named(n, listens) is called once it has its name, before the listening. */
+  async function takePort(p, named) {
+    if (p === port) return { why: 'That is the module\'s port: it is the one Connect module has open.' };
+    let n = picked.findIndex(x => x && x.port === p);
+    if (n < 0) n = picked.findIndex((x, i) => i > 0 && !x);
+    if (n < 0) return { why: 'Three ports are picked already (serial1 to serial3): reload the page to pick others.' };
+    const fresh = !picked[n];
+    const x = picked[n] = picked[n] || { port: p, label: portKind(p.getInfo()), q: Promise.resolve(), talks: null };
+    const listened = fresh && !x.writer;
+    portList();
+    if (named) named(n, listened);
+    if (listened) {
+      x.q = x.q.then(async () => { x.talks = await portTalks(p); });
+      await x.q;
+      x.label += x.talks ? ': ' + x.talks.what + ' at ' + x.talks.baud + ' baud' : ': silent';
+      portList();
+    }
+    return { n, x, listened };
+  }
   /* The browser's list of ports; the one picked gets the first free name, or the name it had, is listened to, and
      the baud rate found goes into the form's baud field when that is empty. */
   async function pickPort(input, e) {
@@ -799,30 +829,18 @@
       if (!filters) return;   /* none picked */
       try { p = await navigator.serial.requestPort({}); } catch (err2) { return; }
     }
-    if (p === port) {
-      (window.ucxAsk || alert)('That is the module\'s port: it is the one Connect module has open.');
+    const took = await takePort(p, (n, listens) => {
+      input.value = 'serial' + n;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (listens && btn) { btn.disabled = true; btn.textContent = 'Listening...'; }
+    });
+    if (took.why) {
+      (window.ucxAsk || alert)(took.why);
       return;
     }
-    let n = picked.findIndex(x => x && x.port === p);
-    if (n < 0) n = picked.findIndex((x, i) => i > 0 && !x);
-    if (n < 0) {
-      (window.ucxAsk || alert)('Three ports are picked already (serial1 to serial3): reload the page to pick others.');
-      return;
-    }
-    const fresh = !picked[n];
-    picked[n] = picked[n] || { port: p, label: portKind(p.getInfo()), q: Promise.resolve() };
-    input.value = 'serial' + n;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    portList();
-    if (!fresh || picked[n].writer) return;   /* known already, or open in the app */
-    if (btn) { btn.disabled = true; btn.textContent = 'Listening...'; }
-    const x = picked[n];
-    let talks = null;
-    x.q = x.q.then(async () => { talks = await portTalks(p); });
-    await x.q;
+    if (!took.listened) return;   /* known already, or open in the app */
     if (btn) { btn.disabled = false; btn.textContent = 'Pick port'; }
-    x.label += talks ? ': ' + talks.what + ' at ' + talks.baud + ' baud' : ': silent';
-    portList();
+    const n = took.n, x = took.x, talks = x.talks;
     const baud = form && [...form.querySelectorAll('input')].find(i => /^baud/.test(i.placeholder || ''));
     if (talks && baud && !baud.value) {
       baud.value = String(talks.baud);
@@ -950,8 +968,14 @@
     devConnect();
   }
 
-  /* A port this site was granted before: the remembered index if it is still the same USB device, else the
+  /* A port this site was granted before: the one at that index if it is still the same USB device, else the
      first one with the same vendor and product id. */
+  async function grantedPort(want) {
+    if (!want || !navigator.serial) return null;
+    const ports = await navigator.serial.getPorts();
+    const same = p => { const i = p.getInfo(); return i.usbVendorId === want.vid && i.usbProductId === want.pid; };
+    return ports[want.index] && same(ports[want.index]) ? ports[want.index] : ports.find(same) || null;
+  }
   async function lastPort() {
     let last;
     try {
@@ -959,10 +983,50 @@
     } catch (e) {
       last = null;
     }
-    if (!last || !navigator.serial) return null;
-    const ports = await navigator.serial.getPorts();
-    const same = p => { const i = p.getInfo(); return i.usbVendorId === last.vid && i.usbProductId === last.pid; };
-    return ports[last.index] && same(ports[last.index]) ? ports[last.index] : ports.find(same) || null;
+    return grantedPort(last);
+  }
+
+  function isPort(want) {
+    const id = n => n === undefined || (Number.isInteger(n) && n >= 0 && n <= 0xFFFF);
+    return !!want && typeof want === 'object' && Number.isInteger(want.index) && want.index >= 0 && id(want.vid) && id(want.pid);
+  }
+  /* A port for a command, asked for over the link: it gets its name as one picked in a command's port field does */
+  async function linkPort(want) {
+    const say = d => LINK.postMessage(Object.assign({ ev: 'port' }, d));
+    if (!isPort(want)) return say({ why: 'not a port' });
+    const p = await grantedPort(want);
+    if (!p) return say({ why: 'this site was not granted that port' });
+    const took = await takePort(p);
+    if (took.why) return say({ why: took.why });
+    const talks = took.x.talks;
+    say({ name: 'serial' + took.n, label: took.x.label, what: talks ? talks.what : null, baud: talks ? talks.baud : null });
+  }
+
+  /* A connect asked for over the link (above). With a module already there, or on its way, the answer is how it
+     stands: the link is told when it has come. */
+  async function linkConnect(want) {
+    const say = why => LINK.postMessage(why ? { ev: 'module', on: false, why } : { ev: 'module', on: moduleOn });
+    if (port || virt || opening) return say();
+    if (typeof want === 'string') {
+      const pick = document.getElementById('wsvm');
+      const file = want === 'virtual' ? (pick ? pick.value : VIRTUAL[0][0]) : want;
+      if (!VIRTUAL.some(v => v[0] === file)) return say('no such virtual module');
+      if (pick && pick.value !== file) { pick.value = file; pick.onchange(); }
+      return connectVirtual(file);
+    }
+    if (!isPort(want)) return say('not a port');
+    opening = true;
+    try {
+      await ready;
+      const p = await grantedPort(want);
+      if (!p) throw new Error('this site was not granted that port');
+      await openPort(p);
+    } catch (e) {
+      port = null;
+      say('could not open the port: ' + e.message);
+    } finally {
+      opening = false;
+    }
   }
 
   async function reopen() {

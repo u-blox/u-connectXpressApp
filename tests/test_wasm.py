@@ -740,6 +740,42 @@ def test_a_link_lets_another_page_of_the_site_run_commands_and_hear_them(site):
         assert "fw.update" not in page.inner_text("#out")
         page.click("#wsc")
         other.wait_for_function("window.got.some(d => d.ev === 'module' && d.on === false)", timeout=30000)
+        # a page that has the app in a frame connects for it: a port the site was granted, found by its USB ids
+        heard = "window.got.some(d => d.ev === 'module' && d.on === %s)"
+        other.evaluate("window.got = []; window.ch.postMessage({connect: {index: 0, vid: 0x0403, pid: 0x6015}})")
+        other.wait_for_function(heard % "true", timeout=60000)
+        assert page.inner_text("#wsc") == "Disconnect module"
+        assert '"vid":1027' in page.evaluate("localStorage.getItem('ucxapp.lastPort')")
+        other.evaluate("window.got = []; window.ch.postMessage({disconnect: true})")
+        other.wait_for_function(heard % "false", timeout=30000)
+        page.wait_for_function("document.getElementById('wsc').textContent === 'Connect module'", timeout=30000)
+        assert page.evaluate("localStorage.getItem('ucxapp.lastPort')") is None
+        # one it was not granted, and what is not a port or a virtual module, are refused with the reason
+        for asked, why in (("{index: 0, vid: 1, pid: 2}", "not granted"), ("{index: 'x'}", "not a port"),
+                           ("7", "not a port"), ("'../x.json'", "no such virtual module")):
+            other.evaluate("window.got = []; window.ch.postMessage({connect: %s})" % asked)
+            other.wait_for_function("window.got.some(d => d.ev === 'module')", timeout=10000)
+            said = other.evaluate("window.got")[-1]
+            assert said["on"] is False and why in said["why"], said
+        # another port for a command: it gets a name and is listened to, as one picked in a command's field
+        other.evaluate("window.got = []; window.ch.postMessage({port: {index: 0, vid: 0x0403, pid: 0x6015}})")
+        other.wait_for_function("window.got.some(d => d.ev === 'port')", timeout=30000)
+        assert other.evaluate("window.got")[-1] == {"ev": "port", "name": "serial1", "what": "AT", "baud": 115200,
+                                                    "label": "FTDI bridge (an EVK): AT at 115200 baud"}
+        for asked, why in (("{index: 0, vid: 1, pid: 2}", "not granted"), ("{index: -1}", "not a port")):
+            other.evaluate("window.got = []; window.ch.postMessage({port: %s})" % asked)
+            other.wait_for_function("window.got.some(d => d.ev === 'port')", timeout=10000)
+            assert why in other.evaluate("window.got")[-1]["why"]
+        # a virtual module by its file; a second connect only says how it stands
+        other.evaluate("window.got = []; window.ch.postMessage({connect: 'vnora-b26.json'})")
+        other.wait_for_function(heard % "true", timeout=60000)
+        assert page.input_value("#wsvm") == "vnora-b26.json"
+        other.evaluate("window.got = []; window.ch.postMessage({connect: 'virtual'})")
+        other.wait_for_function("window.got.length > 0", timeout=10000)
+        assert other.evaluate("window.got") == [{"ev": "module", "on": True}]
+        other.evaluate("window.got = []; window.ch.postMessage({disconnect: true})")
+        other.wait_for_function(heard % "false", timeout=30000)
+        assert page.evaluate("localStorage.getItem('ucxapp.lastVirtual')") is None
         # no link asked for: nobody is told anything
         page.evaluate("sessionStorage.removeItem('ucxq')")
         page.goto(site)

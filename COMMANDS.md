@@ -1025,7 +1025,15 @@ first. `?link=<name>` lets another page of the same site work with the app over 
 data}` (a command's exit code), `{ev:'module', on}`, and for a command of its own `{ev:'ran', run}` or
 `{ev:'busy', run}`; it says `{run:'<command>'}` or `{ask:'module'}`. Its commands are typed into the command line,
 so the log has them, a dangerous one asks as always and `web.*` is refused; `linked: <name>` shows beside the
-buttons. Both are kept for the tab (the page takes its query off the address), as is `?guide=0`, which keeps the
+buttons. A page that has the app in a frame, out of sight, can connect for it: `{connect:{index, vid, pid}}` opens
+a serial port the site was granted (that page showed the browser's list; the port is the one at that index of the
+granted ports if it has those USB ids, else the first that has them), `{connect:'virtual'}` or a virtual module's
+file (`vnora-b26.json`) connects a virtual module, `{disconnect:true}` is the Disconnect button. The answer is
+`{ev:'module', on}`, with `why` when a port did not open; with a module already there it only says how it stands.
+`{port:{index, vid, pid}}` gives another granted port (a GNSS receiver, an IMU, a modem) a name for a command, as
+a command's Pick port does, and listens to it: the answer is `{ev:'port', name:'serial1', label, what, baud}`
+(`what` is `NMEA`, `UBX` or `AT`, null with `baud` when it was silent) or `{ev:'port', why}`.
+Both are kept for the tab (the page takes its query off the address), as is `?guide=0`, which keeps the
 welcome away.
 The page remembers what was connected: the last module, an EVK or a virtual one (which), is opened again at load
 (**Disconnect module** forgets it), and each radio or device of the quick connect row that was up (Wi-Fi, BLE,

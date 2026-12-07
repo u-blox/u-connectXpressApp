@@ -1410,7 +1410,7 @@ static int cmdBtPhy(ucxapp_t *app, int argc, char *argv[])
     if (argc > 3) {
         return UCXAPP_ERR_USAGE;
     }
-    if (argc >= 2 && isdigit((unsigned char)argv[1][0])) {
+    if (argc >= 2 && isdigit((unsigned char)argv[1][0]) && strspn(argv[1], "0123456789") == strlen(argv[1])) {
         int32_t conn = (int32_t)strtol(argv[1], NULL, 10);
         if (argc == 3) {
             int32_t phy = phyParse(argv[2]);

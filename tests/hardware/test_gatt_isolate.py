@@ -16,7 +16,7 @@ from hwutil import _address, _args, _Reader, _reboot, _run, _stop
 
 pytestmark = [pytest.mark.hardware, pytest.mark.two_devices]
 
-FILLER = ["hrs", "cts", "ess", "lns", "aio", "sps", "wps"]  # adding ras hits the module's attribute limit (ERROR:17)
+FILLER = ["hrs", "cts", "ess", "lns", "aio", "sps"]  # one more service hits the attribute limit (-17 on bas)
 NOTIFICATIONS = 3
 
 

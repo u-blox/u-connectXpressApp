@@ -1037,6 +1037,32 @@ def test_cell_ping_summary_and_failures(app_exe, nora):
         assert re.search(want, text, re.M), text[-2000:]
 
 
+def test_cell_mqtt_by_the_modems_own_client(app_exe, nora):
+    """cell.mqtt.*: the broker set and logged in to (AT+UMQTT, AT+UMQTTC=1), the text published in hex mode with
+    its qos and retain, a result URC of 0 is a failure with the modem's reason, and no publish before a login."""
+    from harness.vucx import Vucx
+
+    modem = Vucx("cell.yaml")
+    modem.urcs.update({"AT+UMQTTC=0": ["+UUMQTTC: 0,1"], "AT+UMQTTC=1": ["+UUMQTTC: 1,1"],
+                       "AT+UMQTTC=2,1,1,1,*": ["+UUMQTTC: 2,1"], "AT+UMQTTC=2,0,0,1,*": ["+UUMQTTC: 2,0"]})
+    modem.commands["AT+UMQTTER"] = ["+UMQTTER: 13,0", "OK"]
+    port = modem.start()
+    try:
+        out = _shell(app_exe, nora.port, [
+            f"cell.open {port}", "cell.mqtt.publish a/b hi", "cell.mqtt.connect test.example 1884 id=node-1",
+            'cell.mqtt.publish a/b qos=1 retain {"x":1} y', "cell.mqtt.publish a/b no", "cell.mqtt.disconnect",
+            "cell.close"], timeout=60)
+    finally:
+        modem.stop()
+    text = re.sub(r"^(ucxapp> )+", "", out.stdout, flags=re.M)
+    assert "ERROR: not connected (cell.mqtt.connect first)" in text, text[-2000:]
+    assert "Connected to test.example:1884 as node-1 over cellular" in text, text[-2000:]
+    assert "Published 9 bytes on a/b" in text and "(+UMQTTER: 13,0)" in text, text[-2000:]
+    assert 'AT+UMQTT=0,"node-1"' in modem.log and 'AT+UMQTT=2,"test.example",1884' in modem.log, modem.log
+    assert 'AT+UMQTTC=2,1,1,1,"a/b","7B2278223A317D2079"' in modem.log, modem.log
+    assert "AT+UMQTTC=0" in modem.log
+
+
 def test_cell_status_and_attach_on_a_denied_sara_r5(app_exe, nora):
     from harness.vucx import Vucx
 

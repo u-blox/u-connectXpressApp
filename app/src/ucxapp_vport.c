@@ -174,7 +174,8 @@ static struct {
     char req[512];
     size_t nReq;
     uint32_t nextRtcm;
-} gCell = { true, false, false, false, "internet", { 0 }, 0, { 0 }, 0, 0 };
+    bool mqtt;           /* logged in to a broker (AT+UMQTTC=1) */
+} gCell = { true, false, false, false, "internet", { 0 }, 0, { 0 }, 0, 0, false };
 
 static const struct {
     const char *cmd;
@@ -290,6 +291,15 @@ static void cellCommand(vdev_t *d, const char *cmd)
             gCell.caster = false;
             gCell.nReq = 0;
             say(d, "CONNECT");
+            return;
+        }
+    } else if (is(cmd, "AT+UMQTTC=")) {
+        int op = cmd[10] - '0';   /* 0 logout, 1 login, 2 publish: the result follows as a URC */
+        ok = (op == 1 && gCell.attached) || op == 0 || (op == 2 && gCell.mqtt);
+        if (ok) {
+            gCell.mqtt = op == 1 || (op == 2 && gCell.mqtt);
+            say(d, "OK");
+            say(d, "+UUMQTTC: %d,1", op);
             return;
         }
     } else {

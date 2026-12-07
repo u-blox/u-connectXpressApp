@@ -31,6 +31,7 @@ static bool gOpen;
 static char gPort[32];
 static int32_t gBaud;
 static char gMaker[64];   /* first line of ATI, used to pick the vendor ping command */
+static bool gMqtt;        /* logged in to a broker by the modem's own MQTT client (cell.mqtt.connect) */
 
 /* What the live card shows: read in command mode, kept while the port is a data link or bridged (no AT then). */
 static struct {
@@ -259,6 +260,7 @@ static void closePort(void)
     }
     gUart = NULL;
     gOpen = false;
+    gMqtt = false;
     gMaker[0] = '\0';
 }
 
@@ -1437,6 +1439,192 @@ static int cmdPing(ucxapp_t *app, int argc, char *argv[])
     return UCXAPP_OK;
 }
 
+/* ---- MQTT by the modem's own client (u-blox SARA-R5, LARA-R6, LENA-R8: AT+UMQTT, AT+UMQTTC) ---- */
+
+static bool cellCmdMode(void);
+
+/* One MQTT operation: OK, then the result as "+UUMQTTC: <op>,<1 success|0 fail>" (up to waitMs). */
+static bool mqttOp(const char *cmd, int op, int32_t waitMs)
+{
+    char resp[RESP_SIZE];
+    char until[24];
+
+    snprintf(until, sizeof(until), "+UUMQTTC: %d,", op);
+    if (atCmdUntil(cmd, resp, sizeof(resp), 10000, waitMs, until, 1) != AT_OK) {
+        return false;
+    }
+    const char *r = strstr(resp, until);
+    return r != NULL && r[strlen(until)] == '1';
+}
+
+static void mqttWhy(void)
+{
+    char err[64];
+
+    if (answer("AT+UMQTTER", err, sizeof(err), 5000)) {
+        ucxapp_print("(+UMQTTER: %s)\n", err);
+    }
+}
+
+static bool mqttReady(void)
+{
+    if (!needOpen() || !isUblox()) {
+        return false;
+    }
+    if (!cellCmdMode()) {
+        ucxapp_print("ERROR: the modem's port carries a data link (cell.disconnect first)\n");
+        return false;
+    }
+    return true;
+}
+
+/* MQTT text needs no escaping: letters, digits and these, and no '"' */
+static bool mqttName(const char *s, size_t max)
+{
+    size_t n = strlen(s);
+
+    if (n == 0 || n > max) {
+        return false;
+    }
+    for (; *s != '\0'; s++) {
+        if (*s == '"' || (unsigned char)*s < 0x20 || (unsigned char)*s > 0x7E) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int cmdMqttConnect(ucxapp_t *app, int argc, char *argv[])
+{
+    const char *host = "broker.emqx.io";
+    const char *id = NULL;
+    long port = 1883;
+    char cmd[160];
+    char made[32];
+    int pos = 0;
+    (void)app;
+
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "id=", 3) == 0) {
+            id = argv[i] + 3;
+        } else if (pos == 0) {
+            host = argv[i];
+            pos++;
+        } else if (pos == 1) {
+            char *end = NULL;
+            port = strtol(argv[i], &end, 10);
+            if (end == argv[i] || *end != '\0' || port < 1 || port > 65535) {
+                return UCXAPP_ERR_USAGE;
+            }
+            pos++;
+        } else {
+            return UCXAPP_ERR_USAGE;
+        }
+    }
+    if (id == NULL) {
+        snprintf(made, sizeof(made), "ucxapp-%08lx", (unsigned long)ucxapp_platform_tick_ms());
+        id = made;
+    }
+    if (!mqttName(host, 100) || !mqttName(id, 23)) {
+        return UCXAPP_ERR_USAGE;   /* MQTT 3.1.1: a client ID of up to 23 characters is always taken */
+    }
+    if (!mqttReady()) {
+        return UCXAPP_ERR_FAILED;
+    }
+    if (gMqtt) {
+        (void)mqttOp("AT+UMQTTC=0", 0, 5000);
+        gMqtt = false;
+    }
+    char resp[RESP_SIZE];
+    snprintf(cmd, sizeof(cmd), "AT+UMQTT=0,\"%s\"", id);
+    bool ok = atCmd(cmd, resp, sizeof(resp), 5000, 0) == AT_OK;
+    snprintf(cmd, sizeof(cmd), "AT+UMQTT=2,\"%s\",%ld", host, port);
+    ok = ok && atCmd(cmd, resp, sizeof(resp), 5000, 0) == AT_OK;
+    if (!ok) {
+        ucxapp_print("ERROR: the modem refused the broker's settings\n");
+        return UCXAPP_ERR_FAILED;
+    }
+    if (!mqttOp("AT+UMQTTC=1", 1, 60000)) {
+        ucxapp_print("ERROR: no login to %s:%ld (cell.attach on first)\n", host, port);
+        mqttWhy();
+        return UCXAPP_ERR_FAILED;
+    }
+    gMqtt = true;
+    ucxapp_print("Connected to %s:%ld as %s over cellular\n", host, port, id);
+    return UCXAPP_OK;
+}
+
+static int cmdMqttDisconnect(ucxapp_t *app, int argc, char *argv[])
+{
+    (void)app;
+    (void)argv;
+    if (argc != 1) {
+        return UCXAPP_ERR_USAGE;
+    }
+    if (!mqttReady()) {
+        return UCXAPP_ERR_FAILED;
+    }
+    bool ok = mqttOp("AT+UMQTTC=0", 0, 10000);
+    gMqtt = false;
+    ucxapp_print(ok ? "Disconnected\n" : "Disconnected (the modem had no session)\n");
+    return UCXAPP_OK;
+}
+
+/* The text goes in hex (hex mode): any byte, nothing to escape; the command line holds up to 100 bytes of it. */
+static int cmdMqttPublish(ucxapp_t *app, int argc, char *argv[])
+{
+    static const char kHex[] = "0123456789ABCDEF";
+    int qos = 0;
+    int retain = 0;
+    int i = 2;
+    char text[101];
+    size_t n = 0;
+    (void)app;
+
+    if (argc < 3 || !mqttName(argv[1], 80) || strpbrk(argv[1], "#+") != NULL) {
+        return UCXAPP_ERR_USAGE;
+    }
+    for (; i < argc - 1; i++) {
+        if (strncmp(argv[i], "qos=", 4) == 0 && argv[i][4] >= '0' && argv[i][4] <= '2' && argv[i][5] == '\0') {
+            qos = argv[i][4] - '0';
+        } else if (strcmp(argv[i], "retain") == 0) {
+            retain = 1;
+        } else {
+            break;
+        }
+    }
+    for (; i < argc; i++) {
+        size_t len = strlen(argv[i]);
+        if (n + (n > 0 ? 1u : 0u) + len >= sizeof(text)) {
+            ucxapp_print("ERROR: at most %u bytes of text\n", (unsigned)(sizeof(text) - 1));
+            return UCXAPP_ERR_USAGE;
+        }
+        n += (size_t)snprintf(text + n, sizeof(text) - n, "%s%s", n > 0 ? " " : "", argv[i]);
+    }
+    if (!mqttReady()) {
+        return UCXAPP_ERR_FAILED;
+    }
+    if (!gMqtt) {
+        ucxapp_print("ERROR: not connected (cell.mqtt.connect first)\n");
+        return UCXAPP_ERR_FAILED;
+    }
+    char cmd[320];
+    int at = snprintf(cmd, sizeof(cmd), "AT+UMQTTC=2,%d,%d,1,\"%s\",\"", qos, retain, argv[1]);
+    for (size_t k = 0; k < n; k++) {
+        cmd[at++] = kHex[(unsigned char)text[k] >> 4];
+        cmd[at++] = kHex[(unsigned char)text[k] & 15u];
+    }
+    cmd[at++] = '"';
+    cmd[at] = '\0';
+    if (!mqttOp(cmd, 2, 30000)) {
+        ucxapp_print("ERROR: not published\n");
+        mqttWhy();
+        return UCXAPP_ERR_FAILED;
+    }
+    ucxapp_print("Published %u bytes on %s\n", (unsigned)n, argv[1]);
+    return UCXAPP_OK;
+}
+
 bool ucxapp_cell_relayed(void)
 {
     return gRelay;
@@ -2026,6 +2214,9 @@ static const ucxapp_cmd_t kCmds[] = {
     { "cell.ping", "<host>", "Ping through the cellular link (Quectel and u-blox only)", 0, cmdPing },
     { "cell.connect", "<host> <port> [tcp|udp]", "Transparent TCP/UDP socket through the modem (u-blox, Quectel, SIMCom, Telit, Nordic nRF91) for gnss.bridge cell, imu.bridge cell, can.bridge cell", 0, cmdConnect },
     { "cell.disconnect", "", "Leave transparent mode and close the socket (stops the bridges that use the link)", 0, cmdDisconnect },
+    { "cell.mqtt.connect", "[host] [port] [id=<client>]", "Log in to an MQTT broker by the modem's own client (u-blox; default broker.emqx.io 1883, no TLS); needs cell.attach on", 0, cmdMqttConnect },
+    { "cell.mqtt.publish", "<topic> [qos=0] [retain] <text...>", "Publish up to 100 bytes of text by the modem's MQTT client", 0, cmdMqttPublish },
+    { "cell.mqtt.disconnect", "", "Log out of the broker", 0, cmdMqttDisconnect },
     { "cell.bridge", "tcps [port] | tls [port] [cert] [clientauth] | tcpc <host> <port> | udpc <host> <port> [local] | udps <port> | ble [nus|sps|custom <uuid> [rx tx]] | uart <port> [baud] | off [n] | status", "Bridge the modem's AT console to TCP, UDP, BLE or another PC UART; up to 4 at once. After cell.connect it relays the data link instead: a Wi-Fi client of the NORA module (e.g. on its soft AP) talks to the cell.connect host; off leaves the link up", 0, cmdBridge },
 };
 

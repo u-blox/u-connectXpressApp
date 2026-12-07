@@ -167,9 +167,8 @@ static void linkDownUrc(struct uCxHandle *h, int32_t wlan, int32_t reason)
 static void sockConnectedUrc(struct uCxHandle *h, int32_t s)                           { (void)h; evt("sock: %d connected", (int)s); ucxapp_events_signal(URC_FLAG_SOCK_CONNECTED); }
 static void sockClosedUrc(struct uCxHandle *h, int32_t s)                              { (void)h; ucxapp_handle_remove(UCXAPP_HANDLE_SOCK, s); evt("sock: %d closed", (int)s); ucxapp_web_on_closed(s); ucxapp_stream_on_closed(s); ucxapp_ft_on_sock_closed(s); ucxapp_xplorer_on_closed(s); ucxapp_events_signal(URC_FLAG_SOCK_CLOSED); }
 static void sockDataUrc(struct uCxHandle *h, int32_t s, int32_t n)                     { (void)h; ucxapp_web_on_data(s, n); ucxapp_stream_on_data(s); ucxapp_ft_on_sock_data(s); ucxapp_events_signal(URC_FLAG_SOCK_DATA); }
-/* NORA-W36 3.2.0 and 3.5.0 send +UESOIC:<listening socket>,<ip>,<new socket> (traced: listen on 0, accept gives
- * "+UESOIC:0,<ip>,1"), the reverse of the AT command reference that the generated parser follows, so the two
- * handles are swapped here. */
+/* +UESOIC:<listening socket>,<ip>,<new socket> (traced on NORA-W36 3.2.0 and 3.5.0: listen on 0, accept gives
+ * "+UESOIC:0,<ip>,1"); the 3.6.0 AT command reference and generated API name the handles in this order too. */
 static void sockIncomingUrc(struct uCxHandle *h, int32_t listenSock, uSockIpAddress_t *ip, int32_t s) { (void)h; (void)ip; ucxapp_web_on_incoming(s, listenSock); ucxapp_stream_on_incoming(s, listenSock); ucxapp_ft_on_sock_incoming(s, listenSock); ucxapp_sock_on_incoming(s, listenSock); }
 static void spsConnectedUrc(struct uCxHandle *h, int32_t c)                            { (void)h; evt("sps: connected, conn %d", (int)c); ucxapp_events_signal(URC_FLAG_SPS_CONNECTED); }
 static void spsDisconnectedUrc(struct uCxHandle *h, int32_t c)                         { (void)h; evt("sps: disconnected, conn %d", (int)c); ucxapp_events_signal(URC_FLAG_SPS_DISCONNECTED); }
@@ -282,7 +281,7 @@ int32_t ucxapp_thread_joiner_result(void)
 }
 
 static void threadUpUrc(struct uCxHandle *h, uThreadDeviceRole_t r)          { (void)h; evt("thread: up, %s", ucxapp_thread_role_name(r)); ucxapp_ui_thread_changed(); ucxapp_events_signal(URC_FLAG_THREAD_UP); }
-static void threadDownUrc(struct uCxHandle *h)                              { (void)h; evt("thread: down"); ucxapp_ui_thread_changed(); }
+static void threadDownUrc(struct uCxHandle *h, uThreadDownReason_t r)       { (void)h; evt("thread: down, %s", r == U_THREAD_DOWN_REASON_DISABLED ? "disabled" : "detached"); ucxapp_ui_thread_changed(); }
 static void threadRoleUrc(struct uCxHandle *h, uThreadDeviceRole_t r)        { (void)h; evt("thread: role %s", ucxapp_thread_role_name(r)); ucxapp_ui_thread_changed(); }
 static void threadSrpUrc(struct uCxHandle *h, int32_t id, uThreadSrpState_t s) { (void)h; evt("thread: srp service %d state %d", (int)id, (int)s); }
 static void threadJoinerUrc(struct uCxHandle *h, uThreadJoinerResult_t r)   { (void)h; gJoinerResult = (int32_t)r; evt("thread: joiner result %d", (int)r); ucxapp_events_signal(URC_FLAG_THREAD_JOINER); }

@@ -1026,6 +1026,16 @@ static void iperfOutput(struct uCxHandle *h, const char *text)
     ucxapp_print("iperf: %s\n", text != NULL ? text : "");
 }
 
+/* NORA-W36 3.6.0 replaces the +UEDGI text with this summary when a stream ends */
+static void iperfComplete(struct uCxHandle *h, uDiagProtocolType_t proto, uDiagRole_t role,
+                          uDiagIperfStatus_t status, int32_t kbytes, int32_t ms, int32_t kbits)
+{
+    (void)h;
+    ucxapp_print("iperf: %s %s %s, %d KB in %d ms, %d kbit/s\n", proto == U_DIAG_PROTOCOL_TYPE_UDP ? "UDP" : "TCP",
+                 role == U_DIAG_ROLE_CLIENT ? "client" : "server",
+                 status == U_DIAG_IPERF_STATUS_SUCCESS ? "done" : "failed", (int)kbytes, (int)ms, (int)kbits);
+}
+
 static int cmdNetIperf(ucxapp_t *app, int argc, char *argv[])
 {
     uDiagProtocolType_t proto = U_DIAG_PROTOCOL_TYPE_TCP;
@@ -1059,6 +1069,7 @@ static int cmdNetIperf(ucxapp_t *app, int argc, char *argv[])
         return UCXAPP_ERR_FAILED;
     }
     uCxDiagnosticsRegisterIperfOutput(app->ucx, iperfOutput);
+    uCxDiagnosticsRegisterIperfComplete(app->ucx, iperfComplete);
     if (client) {
         r = uCxDiagnosticsIperf7(app->ucx, U_DIAG_IPERF_ACTION_START, proto, U_DIAG_ROLE_CLIENT, port, 1, seconds, &ip);
     } else {

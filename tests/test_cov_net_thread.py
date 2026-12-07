@@ -125,6 +125,23 @@ def test_thread_ping_reports_the_replies(app_exe, tmp_path, case):
     assert text in out.stdout and out.returncode == code, (out.returncode, out.stdout)
 
 
+IPERF = {
+    "summary": ("+UEDGIC:1,2,0,1250,1000,10000", "iperf: TCP client done, 1250 KB in 1000 ms, 10000 kbit/s"),
+    "failed": ("+UEDGIC:2,2,1,0,0,0", "iperf: UDP client failed, 0 KB in 0 ms, 0 kbit/s"),
+    "text": ('+UEDGI:"TCP: Start TCP client!"', "iperf: TCP: Start TCP client!"),
+}
+
+
+@pytest.mark.parametrize("case", IPERF)
+def test_net_iperf_prints_what_the_module_reports(app_exe, tmp_path, case):
+    """net.iperf prints the +UEDGIC summary of NORA-W36 3.6.0 and the +UEDGI text of earlier firmware."""
+    urc, text = IPERF[case]
+    out, module = _exec(app_exe, _profile(NORA, urcs={"AT+UDGI=1,*": [urc]}), tmp_path,
+                        "net.iperf client 192.168.1.2 tcp 1")
+    assert "AT+UDGI=1,1,2,5001,1,1,192.168.1.2" in module.log, module.log
+    assert text in out.stdout and out.returncode == 0, (out.returncode, out.stdout)
+
+
 # command, answers of the module, URCs of the module, the message the user gets
 THREAD_ERRORS = {
     "start": ("thread.start", {"AT+UTHE=1": ERROR}, None, f"ERROR: starting Thread failed {REFUSED}"),

@@ -285,7 +285,7 @@ Passwords given on the command line are visible in the process list and shell hi
 | Command | Arguments | Description |
 |---|---|---|
 | `net.ping` | `<host> [count=4]` | ICMP ping, count 1-10 (default 4); fails if no reply |
-| `net.iperf` | `<server\|client\|stop> [args...]` | iperf throughput test run by the module: `server [tcp\|udp] [port]` keeps running until `stop`; `client <ip> [tcp\|udp] [seconds] [port]` runs for the given time (default 10 s, port 5001). Needs a Wi-Fi connection. PC side: iperf 2 (`iperf -c <module-ip>` / `iperf -s`) |
+| `net.iperf` | `<server\|client\|stop> [args...]` | iperf throughput test run by the module: `server [tcp\|udp] [port]` keeps running until `stop`; `client <ip> [tcp\|udp] [seconds] [port]` runs for the given time (default 10 s, port 5001). Needs a Wi-Fi connection. NORA-W36 3.6.0 prints a summary when the stream ends (KB, ms, kbit/s) and no longer runs a UDP client; earlier firmware prints the iperf text. PC side: iperf 2 (`iperf -c <module-ip>` / `iperf -s`) |
 | `net.dns` | `<host>` | Resolve a host name |
 | `net.ntp` | `<status\|on\|off\|server> [args...]` | NTP client: `status`, `on [manual\|auto]`, `off`, `server <0\|1> <host\|->` (`-` removes) |
 | `coap.get` | `<host> <port> [path]` | CoAP GET over UDP via a module socket (confirmable, 3 tries, 2 s each) |

@@ -881,10 +881,21 @@ static volatile int32_t gBondResult = -1;   /* last bond status from the module,
 
 void ucxapp_bt_bond_status(const uBtLeAddress_t *addr, int32_t status)
 {
+    static uBtLeAddress_t lastAddr;
+    static int32_t lastStatus = 0;
+
     if (addr == NULL) {
         return;
     }
     gBondResult = status;
+    /* a phone with a stale bond retries every few seconds: say it once per peer, not on every retry */
+    bool repeat = status != 0 && status == lastStatus && memcmp(lastAddr.address, addr->address, 6) == 0 &&
+                  lastAddr.type == addr->type;
+    lastAddr = *addr;
+    lastStatus = status;
+    if (repeat) {
+        return;
+    }
     ucxapp_print("[BT] bonding %s: ", status == 0 ? "succeeded" : "FAILED");
     printAddr(addr);
     if (status != 0) {

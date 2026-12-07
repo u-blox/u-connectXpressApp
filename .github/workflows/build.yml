@@ -136,7 +136,8 @@ jobs:
         run: |
           python ucxapp.py --wasm --build 2>&1 | tee wasm-build.txt
           test "${PIPESTATUS[0]}" -eq 0 || exit 1
-          if grep -E "warning:" wasm-build.txt; then exit 1; fi
+          # -Wversion-check: emsdk's own binaryen is a version off from its emcc, not a warning in our code
+          if grep -E "warning:" wasm-build.txt | grep -v -- "-Wversion-check"; then exit 1; fi
           grep -qa "Matter SDK " build/wasm/site/ucxapp.wasm
       - name: Run it in Chromium (fake and virtual Web Serial, the Matter node), W3C check of the site page
         run: |

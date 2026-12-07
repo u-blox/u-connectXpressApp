@@ -1729,7 +1729,8 @@ def test_bt_pairing_requests_and_failed_bonds_are_explained(app_exe):
     peer = "C0FFEE001122p"
     module = _nora_with(urcs={"AT+UBTB=*": [[f"+UEBTUC:{peer},654321", f"+UEBTUPD:{peer},111222",
                                              f"+UEBTUPE:{peer}", f"+UEBTB:{peer},2"],
-                                            [f"+UEBTB:{peer},4"], [f"+UEBTB:{peer},3"]]})
+                                            [f"+UEBTB:{peer},4", f"+UEBTB:{peer},4", f"+UEBTB:{peer},4"],
+                                            [f"+UEBTB:{peer},3"]]})
     try:
         out = _shell(app_exe, module.port, ["bt.autoconfirm off", "bt.bond 0 2", "bt.confirm yes", "bt.passkey deny",
                                             "bt.bond 0 2", "bt.bond 0 2"], log=module.log)
@@ -1743,6 +1744,7 @@ def test_bt_pairing_requests_and_failed_bonds_are_explained(app_exe):
                  "(status 4)\n[BT] stale bond: one side still has keys the other forgot",
                  "(status 3)\n[BT] MITM protection not possible with these I/O capabilities: try bt.iocap keydisplay"):
         assert line in text, (line, text)
+    assert text.count("[BT] stale bond") == 1, text   # a peer retrying the same failed bond is told once
     assert any(c.startswith("AT+UBTUC=C0FFEE001122p,1") for c in module.log), module.log[-20:]
     assert any(c.startswith("AT+UBTUPE=C0FFEE001122p,0") for c in module.log), module.log[-20:]
 

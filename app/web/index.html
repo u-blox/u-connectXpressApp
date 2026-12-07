@@ -962,7 +962,7 @@ function meta(clk,src,loc){metaT={clk,at:Date.now()};if(metaC!==clk+src){metaC=c
  const a=el('a','',place);a.href='https://www.google.com/maps/search/?api=1&query='+enc(place);a.target='_blank';a.rel='noopener';
  a.title='Open in Google Maps';l.append(a);if(p[2])l.append(el('span','tag'+(/^gnss/.test(p[2])?' ok':''),p[2]))}
 /* ---- quick connect: one button per radio toggles autoconnect (kept across reloads); while on, a radio that is down
-   is reconnected, with a growing pause after each failed try. What is up is remembered as if its button had been
+   is connected once a load (not while a Matter node runs, it owns Wi-Fi and BLE). What is up is remembered as if its button had been
    clicked, and its close command (a click or typed) forgets it. GNSS and IMU are the host's, not the module's:
    shown without a module, a click opens (finding the port) or closes, and a remembered one is opened once a load */
 const QK=[{k:'wifi',n:'Wi-Fi',on:'wifi.profile.auto',off:'wifi.disconnect'},{k:'ble',n:'BLE',on:'bt.profile.auto',off:'bt.disconnect'},
@@ -971,19 +971,21 @@ const QK=[{k:'wifi',n:'Wi-Fi',on:'wifi.profile.auto',off:'wifi.disconnect'},{k:'
 let QA={};try{QA=JSON.parse(localStorage.getItem('ucxq')||'{}')}catch(x){}
 const qkT0=Date.now();function qkSave(){localStorage.setItem('ucxq',JSON.stringify(QA))}
 function qkOff(c){const n=c.split(/\s/)[0];QK.forEach(q=>{if(q.off===n){q.going=1;if(QA[q.k]){QA[q.k]=false;qkSave();qkDraw()}}})}
-QK.forEach(q=>{q.b=el('button','');q.b.type='button';q.b.append(el('i',''),document.createTextNode(q.n));q.b.hidden=true;q.wait=0;q.at=0;
- q.b.onclick=()=>{if(q.host){run(q.up?q.off:q.on,null,0,1);return}QA[q.k]=!QA[q.k];qkSave();q.wait=0;q.at=0;qkDraw();
+QK.forEach(q=>{q.b=el('button','');q.b.type='button';q.b.append(el('i',''),document.createTextNode(q.n));q.b.hidden=true;
+ q.b.onclick=()=>{if(q.host){run(q.up?q.off:q.on,null,0,1);return}QA[q.k]=!QA[q.k];qkSave();q.tried=1;qkDraw();
   if(QA[q.k]&&!q.up)run(q.on,q.a||null,0,1);else if(!QA[q.k]&&q.up)run(q.off,null,0,1)};$('qk').appendChild(q.b)});
 function qkDraw(){QK.forEach(q=>{q.b.classList.toggle('auto',!!QA[q.k]);q.b.classList.toggle('up',!!q.up);
  q.b.title=q.host?q.n+(q.up?' is open (click to close it)':' is closed (click to find and open one)'):q.n+(q.up?' is up':' is down')+'; autoconnect '+(QA[q.k]?'on: kept up (click to turn off and disconnect)':'off (click to connect and keep it up)')})}
 function qkState(ps){const g=p=>ps.find(x=>x.startsWith(p+' '));const w=g('Wi-Fi'),b=g('BLE'),t=g('Thread');
  const m=w!=='Wi-Fi -',S={wifi:[!!w&&m,w==='Wi-Fi up'],ble:[!!b&&m,!!b&&/\d/.test(b)],thread:[!!t&&m,!!t&&!/ (-|off|disabled|detached|unknown)$/.test(t)],
   gnss:[1,!!g('GNSS')],imu:[1,!!g('IMU')]};
- const now=Date.now();QK.forEach(q=>{const s=S[q.k];q.b.hidden=!s[0];if(s[1]&&!q.up)q.wait=0;q.up=s[1];
+ const now=Date.now();QK.forEach(q=>{const s=S[q.k];q.b.hidden=!s[0];q.up=s[1];
   if(!q.up)q.going=0;else if(!q.going&&!QA[q.k]){QA[q.k]=true;qkSave()}
   /* a host device once a load, when the module (which may be the one that has it) is there or has not come */
   if(q.host&&QA[q.k]&&!q.up&&!q.tried&&!busy&&(!!w&&m||now-qkT0>10000)){q.tried=1;run(q.on,null,0,1)}
-  if(!q.host&&s[0]&&QA[q.k]&&!q.up&&!busy&&now>=q.at){q.wait=Math.min(300000,q.wait?q.wait*2:15000);q.at=now+q.wait;run(q.on,q.a||null,0,1)}});qkDraw()}function events(){const es=new EventSource('/events');
+  /* a module radio: one try a load (a click tries again), never while a Matter node owns Wi-Fi and BLE */
+  const mt=CARD.matter&&!/^NODE\s+stopped/.test(CARD.matter);
+  if(!q.host&&s[0]&&QA[q.k]&&!q.up&&!q.tried&&!busy&&!(mt&&q.k!=='thread')){q.tried=1;run(q.on,q.a||null,0,1)}});qkDraw()}function events(){const es=new EventSource('/events');
  es.onopen=()=>{st.textContent='live';st.className='ok';lit('hub',1)};
  es.onerror=()=>{st.textContent='disconnected';st.className='bad';lit('hub',0)};
  es.addEventListener('out',e=>add(JSON.parse(e.data)));

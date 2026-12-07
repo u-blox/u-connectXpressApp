@@ -175,7 +175,9 @@ static struct {
     size_t nReq;
     uint32_t nextRtcm;
     bool mqtt;           /* logged in to a broker (AT+UMQTTC=1) */
-} gCell = { true, false, false, false, "internet", { 0 }, 0, { 0 }, 0, 0, false };
+    size_t pending;      /* bytes still to come after a ">" prompt */
+    bool pendingMqtt;    /* they are an MQTT publish (AT+UMQTTC=9), else a certificate (AT+USECMNG=0) */
+} gCell = { true, false, false, false, "internet", { 0 }, 0, { 0 }, 0, 0, false, 0, false };
 
 static const struct {
     const char *cmd;
@@ -293,6 +295,16 @@ static void cellCommand(vdev_t *d, const char *cmd)
             say(d, "CONNECT");
             return;
         }
+    } else if (is(cmd, "AT+UMQTTC=9,") || is(cmd, "AT+USECMNG=0,")) {
+        const char *n = strrchr(cmd, ',');
+        long len = strtol(n + 1, NULL, 10);
+        if (len > 0 && len <= 8192) {
+            gCell.pending = (size_t)len;
+            gCell.pendingMqtt = cmd[3] == 'U' && cmd[4] == 'M';
+            say(d, ">");
+            return;
+        }
+        ok = false;
     } else if (is(cmd, "AT+UMQTTC=")) {
         int op = cmd[10] - '0';   /* 0 logout, 1 login, 2 publish: the result follows as a URC */
         ok = (op == 1 && gCell.attached) || op == 0 || (op == 2 && gCell.mqtt);
@@ -384,7 +396,14 @@ static void cellInput(vdev_t *d, const uint8_t *data, size_t len, uint32_t now)
     }
     for (size_t i = 0; i < len; i++) {
         char c = (char)data[i];
-        if (c == '\r' || c == '\n') {
+        if (gCell.pending > 0) {   /* the data after a ">" prompt */
+            if (--gCell.pending == 0) {
+                say(d, "OK");
+                if (gCell.pendingMqtt) {
+                    say(d, "+UUMQTTC: 9,%d", gCell.mqtt ? 1 : 0);
+                }
+            }
+        } else if (c == '\r' || c == '\n') {
             if (gCell.nLine > 0) {
                 gCell.line[gCell.nLine] = '\0';
                 cellCommand(d, gCell.line);

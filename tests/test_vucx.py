@@ -1038,29 +1038,54 @@ def test_cell_ping_summary_and_failures(app_exe, nora):
 
 
 def test_cell_mqtt_by_the_modems_own_client(app_exe, nora):
-    """cell.mqtt.*: the broker set and logged in to (AT+UMQTT, AT+UMQTTC=1), the text published in hex mode with
-    its qos and retain, a result URC of 0 is a failure with the modem's reason, and no publish before a login."""
+    """cell.mqtt.*: the broker set and logged in to (AT+UMQTT, AT+UMQTTC=1), the text published as binary after the
+    ">" prompt with its qos and retain (more than a command line holds), a result URC of 0 is a failure with the
+    modem's reason, no publish before a login; with TLS the CA, client certificate and key imported (AT+USECMNG) into
+    a security profile the login uses, port 8883 by default, and a key never printed."""
     from harness.vucx import Vucx
 
+    ca, cert, key = "cellmqtt-ca.pem", "cellmqtt-c.pem", "cellmqtt-k.pem"   # short: a shell line is 255 characters
+    pems = ((ca, "CERTIFICATE-----\nCA\n-----END CERTIFICATE"), (cert, "CERTIFICATE-----\nME\n-----END CERTIFICATE"),
+            (key, "PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY"))
+    for p, body in pems:
+        with open(os.path.join(_CWD, p), "w", newline="\n") as f:
+            f.write(f"-----BEGIN {body}-----\n")
+    keyed = open(os.path.join(_CWD, key), "rb").read()
     modem = Vucx("cell.yaml")
+    modem.prompts += ["AT+UMQTTC=9,*", "AT+USECMNG=0,*"]
     modem.urcs.update({"AT+UMQTTC=0": ["+UUMQTTC: 0,1"], "AT+UMQTTC=1": ["+UUMQTTC: 1,1"],
-                       "AT+UMQTTC=2,1,1,1,*": ["+UUMQTTC: 2,1"], "AT+UMQTTC=2,0,0,1,*": ["+UUMQTTC: 2,0"]})
+                       "AT+UMQTTC=9,1,1,*": ["+UUMQTTC: 9,1"], "AT+UMQTTC=9,0,0,*": ["+UUMQTTC: 9,0"]})
     modem.commands["AT+UMQTTER"] = ["+UMQTTER: 13,0", "OK"]
     port = modem.start()
+    long = "z" * 200   # more than the 100 bytes a command line held in hex mode
     try:
         out = _shell(app_exe, nora.port, [
             f"cell.open {port}", "cell.mqtt.publish a/b hi", "cell.mqtt.connect test.example 1884 id=node-1",
-            'cell.mqtt.publish a/b qos=1 retain {"x":1} y', "cell.mqtt.publish a/b no", "cell.mqtt.disconnect",
-            "cell.close"], timeout=60)
+            'cell.mqtt.publish a/b qos=1 retain {"x":1} y', f"cell.mqtt.publish a/b qos=1 retain {long}",
+            "cell.mqtt.publish a/b no", "cell.mqtt.disconnect",
+            f"cell.mqtt.connect secure.example id=node-2 ca={ca} cert={cert}",
+            f"cell.mqtt.connect secure.example id=node-2 ca={ca} cert={cert} key={key}", "cell.close"], timeout=60)
     finally:
         modem.stop()
+        for p in (ca, cert, key):
+            os.remove(os.path.join(_CWD, p))
     text = re.sub(r"^(ucxapp> )+", "", out.stdout, flags=re.M)
     assert "ERROR: not connected (cell.mqtt.connect first)" in text, text[-2000:]
-    assert "Connected to test.example:1884 as node-1 over cellular" in text, text[-2000:]
-    assert "Published 9 bytes on a/b" in text and "(+UMQTTER: 13,0)" in text, text[-2000:]
+    assert "Connected to test.example:1884 as node-1 over cellular\n" in text, text[-2000:]
+    assert "Published 9 bytes on a/b" in text and "Published 200 bytes on a/b" in text, text[-2000:]
+    assert "(+UMQTTER: 13,0)" in text, text[-2000:]
     assert 'AT+UMQTT=0,"node-1"' in modem.log and 'AT+UMQTT=2,"test.example",1884' in modem.log, modem.log
-    assert 'AT+UMQTTC=2,1,1,1,"a/b","7B2278223A317D2079"' in modem.log, modem.log
-    assert "AT+UMQTTC=0" in modem.log
+    assert ('AT+UMQTTC=9,1,1,"a/b",9', b'{"x":1} y') in modem.payloads, modem.payloads
+    assert ('AT+UMQTTC=9,1,1,"a/b",200', long.encode()) in modem.payloads
+    assert "AT+UMQTTC=0" in modem.log and "AT+UMQTT=11,0" in modem.log
+    assert "ERROR: cert= and key= go together" in text
+    assert "Connected to secure.example:8883 as node-2 over cellular (TLS)" in text, text[-2000:]
+    assert (f'AT+USECMNG=0,2,"ucxapp-mqtt-key",{len(keyed)}', keyed) in modem.payloads
+    for line in ('AT+USECPRF=0,0,1', 'AT+USECPRF=0,3,"ucxapp-mqtt-ca"', 'AT+USECPRF=0,5,"ucxapp-mqtt-cert"',
+                 'AT+USECPRF=0,6,"ucxapp-mqtt-key"', 'AT+USECPRF=0,10,"secure.example"', "AT+UMQTT=11,1,0",
+                 'AT+UMQTT=2,"secure.example",8883'):
+        assert line in modem.log, (line, modem.log)
+    assert "SECRETKEY" not in out.stdout + out.stderr
 
 
 def test_cell_status_and_attach_on_a_denied_sara_r5(app_exe, nora):

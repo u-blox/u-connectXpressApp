@@ -229,8 +229,7 @@ static bool setModuleRedirect(ucxapp_t *app, bool enable)
     if (gUhtcfre < 0) {
         return false;
     }
-    int32_t err = uCxAtClientExecSimpleCmdF(app->ucx->pAtClient, "AT+UHTCFRE=", "d", enable ? 1 : 0,
-                                            U_CX_AT_UTIL_PARAM_LAST);
+    int32_t err = uCxHttpSetFollowRedirect(app->ucx, enable ? U_ENABLED_YES : U_ENABLED_NO);
     gUhtcfre = err == 0 ? 1 : -1;
     return err == 0;
 }
@@ -253,14 +252,8 @@ static int cmdHttpRedirect(ucxapp_t *app, int argc, char *argv[])
     ucxapp_print("HTTP redirects are followed by %s\n",
                  gRedirectHost ? "this app" : "the module (by this app on firmware before 3.6.0)");
     if (app->ucx != NULL) {
-        uCxAtClient_t *client = app->ucx->pAtClient;
-        char *line;
-        int on = -1;
-        uCxAtClientCmdBeginF(client, "AT+UHTCFRE?", "", NULL);
-        while ((line = uCxAtClientCmdGetRspParamLine(client, "+UHTCFRE:", NULL, NULL)) != NULL) {
-            on = atoi(line);
-        }
-        if (uCxAtClientCmdEnd(client) == 0 && on >= 0) {
+        uEnabled_t on = (uEnabled_t)-1;
+        if (uCxHttpGetFollowRedirect(app->ucx, &on) == 0 && (int)on >= 0) {
             ucxapp_print("module: redirect following %s (AT+UHTCFRE)\n", on != 0 ? "on" : "off");
         } else {
             ucxapp_print("module: no redirect following (firmware before 3.6.0)\n");

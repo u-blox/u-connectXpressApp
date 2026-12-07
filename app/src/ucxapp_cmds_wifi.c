@@ -1288,9 +1288,8 @@ static int cmdWifiApEnable(ucxapp_t *app, int argc, char *argv[])
         ucxapp_print("ERROR: failed to configure the access point\n");
         return UCXAPP_ERR_FAILED;
     }
-    /* u-connectClient has no <hidden_ssid> parameter yet (AT+UWAPCP, firmware 3.6.0 and later) */
-    if (hidden && uCxAtClientExecSimpleCmdF(ucx->pAtClient, "AT+UWAPCP=", "sdd", ssid, channel, 1,
-                                            U_CX_AT_UTIL_PARAM_LAST) != 0) {
+    /* <hidden_ssid> needs firmware 3.6.0 or later */
+    if (hidden && uCxWifiApSetConnectionParams3(ucx, ssid, channel, 1) != 0) {
         ucxapp_print("ERROR: the module cannot hide the SSID (needs firmware 3.6.0 or later)\n");
         return UCXAPP_ERR_FAILED;
     }
@@ -1329,19 +1328,13 @@ static int cmdWifiApDisable(ucxapp_t *app, int argc, char *argv[])
 /* The <hidden_ssid> field of AT+UWAPCP? (firmware 3.6.0 and later): "ssid",channel,hidden */
 static bool apHidden(uCxHandle_t *ucx)
 {
-    uCxAtClient_t *client = ucx->pAtClient;
-    char *line;
+    uCxWifiApGetConnectionParams_t params = { 0 };
     bool hidden = false;
 
-    uCxAtClientCmdBeginF(client, "AT+UWAPCP?", "", U_CX_AT_UTIL_PARAM_LAST);
-    while ((line = uCxAtClientCmdGetRspParamLine(client, "+UWAPCP:", NULL, NULL)) != NULL) {
-        const char *p = strrchr(line, '"');
-        const char *last = strrchr(p != NULL ? p : line, ',');
-        const char *first = strchr(p != NULL ? p : line, ',');
-
-        hidden = last != NULL && last != first && atoi(last + 1) == 1;
+    if (uCxWifiApGetConnectionParamsBegin(ucx, &params)) {
+        hidden = params.hidden_ssid == 1;
     }
-    uCxAtClientCmdEnd(client);
+    uCxEnd(ucx);
     return hidden;
 }
 

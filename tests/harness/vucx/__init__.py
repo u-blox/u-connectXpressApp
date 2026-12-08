@@ -631,6 +631,8 @@ class Vucx:
         self.log = []   # every command received, for the tests
         self.payloads = []   # (command, binary data) for commands that carried data (AT+X=... SOH len data)
         self.certs = {}   # uploaded certificates by name, for their fingerprint
+        self.prompts = []   # command patterns answered by ">", then their data (its length the last parameter)
+        self._prompted = None
         self._turn = {}
         self._urc_sent = {}
         self._fd = None
@@ -709,9 +711,14 @@ class Vucx:
                 out += b"\x01" + len(data).to_bytes(2, "big") + data
         self._write(out + b"\r\n")
 
-    def handle(self, cmd, data=b""):
+    def handle(self, cmd, data=b"", prompted=False):
         cmd = cmd[3:] if cmd.startswith("+++") else cmd   # the escape from data mode has no line end
-        self.log.append(cmd)
+        if not prompted:
+            self.log.append(cmd)
+            if any(fnmatch.fnmatchcase(cmd, p) for p in self.prompts):   # its data, of the length last, after ">"
+                self._prompted = (cmd, int(cmd.rsplit(",", 1)[1]))
+                self._write(b"\r\n>")
+                return
         if data:
             self.payloads.append((cmd, bytes(data)))
         if not cmd[:2].upper() == "AT":
@@ -818,6 +825,14 @@ class Vucx:
     def _feed(self, buf):
         """Handles every complete command in buf; returns the rest."""
         while True:
+            if self._prompted:
+                cmd, n = self._prompted
+                if len(buf) < n:
+                    break
+                self._prompted = None
+                self.handle(cmd, buf[:n], prompted=True)
+                buf = buf[n:]
+                continue
             cr, soh = buf.find(b"\r"), buf.find(b"\x01")
             data = b""
             if soh >= 0 and (cr < 0 or soh < cr):

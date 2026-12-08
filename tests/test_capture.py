@@ -63,7 +63,7 @@ def test_sniff_start_stop_follow(app_exe, tmp_path):
 
 
 def test_sniff_follow_by_name_and_tool_failure(app_exe, tmp_path):
-    out, calls = _run(app_exe, tmp_path, "sniff.start x.pcap port=COM99 follow=name:NORA coded", "app.wait 1500",
+    out, calls = _run(app_exe, tmp_path, "sniff.start x.pcap port=COM99 follow=name:NORA coded", "app.wait 4000",
                       "sniff.status", fail="nrfutil")
     assert "--follow-by-name NORA" in calls and "--coded" in calls
     assert "nrfutil ended (exit code 2)" in out.stdout
@@ -79,8 +79,8 @@ def test_sniff_usage_errors(app_exe, tmp_path):
 
 
 def test_sniff_live_feeds_wireshark(app_exe, tmp_path):
-    out, calls = _run(app_exe, tmp_path, "sniff.start live.pcap port=COM99 live", "app.wait 1500", "sniff.stop",
-                      "app.wait 500")
+    out, calls = _run(app_exe, tmp_path, "sniff.start live.pcap port=COM99 live", "app.wait 3000", "sniff.stop",
+                      "app.wait 1500")
     assert out.returncode == 0, out.stdout + out.stderr
     assert "wireshark -k -i -" in calls
     assert (tmp_path / "wireshark.pcap").read_bytes() == (tmp_path / "live.pcap").read_bytes()

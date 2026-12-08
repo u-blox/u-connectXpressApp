@@ -755,7 +755,7 @@ def test_a_link_lets_another_page_of_the_site_run_commands_and_hear_them(site):
                            ("7", "not a port"), ("'../x.json'", "no such virtual module")):
             other.evaluate("window.got = []; window.ch.postMessage({connect: %s})" % asked)
             other.wait_for_function("window.got.some(d => d.ev === 'module')", timeout=10000)
-            said = other.evaluate("window.got")[-1]
+            said = [d for d in other.evaluate("window.got") if d["ev"] == "module"][-1]
             assert said["on"] is False and why in said["why"], said
         # another port for a command: it gets a name and is listened to, as one picked in a command's field
         other.evaluate("window.got = []; window.ch.postMessage({port: {index: 0, vid: 0x0403, pid: 0x6015}})")

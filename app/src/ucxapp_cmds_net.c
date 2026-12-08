@@ -386,9 +386,9 @@ static bool headerValue(const char *headers, const char *name, char *out, size_t
 }
 
 /* One GET hop. Returns 0 on a 2xx response with the body passed to sink, 1 for a redirect
-   (location filled in), -1 on failure. */
-static int downloadHop(ucxapp_t *app, char *url, ucxapp_http_sink_t sink, void *ctx, bool progress, char *location,
-                       size_t locationSize, char *scheme, char *hostOut, size_t hostOutSize)
+   (location filled in), -2 when the redirected URL's path is too long for the module, -1 on failure. */
+static int downloadHop(ucxapp_t *app, char *url, bool redirected, ucxapp_http_sink_t sink, void *ctx, bool progress,
+                       char *location, size_t locationSize, char *scheme, char *hostOut, size_t hostOutSize)
 {
     char *headers = gBuf.headers;
     bool https;
@@ -404,8 +404,11 @@ static int downloadHop(ucxapp_t *app, char *url, ucxapp_http_sink_t sink, void *
     snprintf(hostOut, hostOutSize, "%s", host);
     if (strlen(path) > HTTP_MAX_PATH) {
         /* signed download links (GitHub release assets) are much longer than the module takes */
-        ucxapp_print("ERROR: the module takes a URL path of at most %d characters, this one has %u (%s)\n",
-                     HTTP_MAX_PATH, (unsigned)strlen(path), host);
+        if (redirected) {
+            return -2;   /* the caller may let the module follow the redirect itself */
+        }
+        ucxapp_print("ERROR: the module takes a URL path of at most %d characters, this one has %u (%s):\n%s\n",
+                     HTTP_MAX_PATH, (unsigned)strlen(path), host, path);
         return -1;
     }
 
@@ -457,7 +460,11 @@ static int downloadHop(ucxapp_t *app, char *url, ucxapp_http_sink_t sink, void *
 
     if (headerValue(headers, "Location:", location, locationSize) &&
         (status == 0 || (status >= 300 && status < 400))) {
-        ucxapp_print("redirect (HTTP %d)\n", status);
+        const char *to = strstr(location, "://");
+        to = to != NULL ? to + 3 : host;
+        size_t toLen = location[0] == '/' ? strlen(host) : strcspn(to, "/?");
+        ucxapp_print("redirect (HTTP %d) to %.*s, URL %u characters:\n%s\n", status, (int)toLen,
+                     location[0] == '/' ? host : to, (unsigned)strlen(location), location);
         rc = 1;
         goto done;
     }
@@ -520,12 +527,38 @@ int ucxapp_http_fetch(ucxapp_t *app, const char *urlIn, ucxapp_http_sink_t sink,
     if (strlen(urlIn) >= URL_SIZE / 2) {
         return UCXAPP_ERR_USAGE;
     }
-    setModuleRedirect(app, !hostRedirects && !gRedirectHost);
+    bool moduleFollows = !hostRedirects && !gRedirectHost;
+    setModuleRedirect(app, moduleFollows);
     snprintf(url, URL_SIZE, "%s", urlIn);
+    bool moduleTried = moduleFollows, hostTried = !moduleFollows;
     for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        int r = downloadHop(app, url, sink, ctx, progress, location, sizeof(gBuf.loc), scheme, host, sizeof(host));
+        int r = downloadHop(app, url, hop > 0 && !moduleTried, sink, ctx, progress, location, sizeof(gBuf.loc),
+                            scheme, host, sizeof(host));
         if (r == 0) {
             return UCXAPP_OK;
+        }
+        if (r == -2) {
+            /* a signed link (GitHub release assets) is too long for an AT command: firmware 3.6.0 and later
+               follows the redirect itself, so ask again from the start and let the module chase it */
+            if (!setModuleRedirect(app, true)) {
+                ucxapp_print("ERROR: the redirect's URL path is longer than the module takes (%d characters) and "
+                             "the module cannot follow redirects itself (firmware before 3.6.0)\n", HTTP_MAX_PATH);
+                break;
+            }
+            ucxapp_print("the redirect's URL is too long for an AT command: the module follows it itself\n");
+            moduleFollows = moduleTried = true;
+            snprintf(url, URL_SIZE, "%s", urlIn);
+            hop = -1;
+            continue;
+        }
+        if (r < 0 && moduleFollows && !hostTried && setModuleRedirect(app, false)) {
+            /* the module could not follow (another host, its TLS setup): the app follows the redirects itself */
+            ucxapp_print("the module did not get there itself: redirects off, the app follows them\n");
+            moduleFollows = false;
+            hostTried = true;
+            snprintf(url, URL_SIZE, "%s", urlIn);
+            hop = -1;
+            continue;
         }
         if (r < 0) {
             break;

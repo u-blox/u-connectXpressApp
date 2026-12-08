@@ -98,6 +98,7 @@ git submodule update --init u-connectClient
 - C11 standard
 - MSVC compiler with /W4 warning level
 - Lines at most 120 characters (ruff E501; `ruff check .` must pass before a push)
+- Talk to the u-connectXpress module through the u-connectClient API (`uCx*` functions), never raw AT strings (`uCxAtClientCmdBeginF`, `uCxAtClientExecSimpleCmdF`) when the API has the command. Raw AT is only for commands the API lacks (say why in a comment), the user's own `at` passthrough, and non-u-connectXpress devices (cellular modems).
 - Functions prefixed with module name (e.g., `uCxAtClient_`)
 - Use `_CRT_SECURE_NO_WARNINGS` for Windows APIs
 

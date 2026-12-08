@@ -342,6 +342,33 @@ def test_fw_github_lookup_and_download_go_through_the_module(app_exe, tmp_path):
     assert "AT+UHTCFRE=0" in module.log and "AT+UHTCFRE=1" not in module.log, module.log
 
 
+def test_fw_download_lets_the_module_follow_a_signed_link_too_long_for_an_at_command(app_exe, tmp_path):
+    """GitHub's release asset redirect is a signed link of 800+ characters, longer than the module takes in
+    AT+UHTCRP: on 3.6.0 the app asks again and lets the module follow the redirect itself."""
+    from harness.vucx import Vucx, http_pages
+
+    asset = "NORA-W36-3.6.0.zip"
+    p = http_pages(_profile(), {
+        _RELEASES: ("200 OK", ["Content-Type: application/json"], _releases(asset)),
+        f"/u-blox/u-connectXpress/releases/download/v/{asset}":
+            ("302 Found", ["Location: https://release-assets.example/" + "s" * 800], "")})
+    # with following on, the module answers the asset request with the file itself
+    follow = {"AT+UHTCGH=* [page=http1 fre=1]": ['+UHTCGH:0,0,"HTTP/1.1 200 OK\\r\\nContent-Length: 7\\r\\n\\r\\n"',
+                                                 "OK"],
+              "AT+UHTCGBB=* [page=http1 fre=1]": ["+UHTCGBB:0,0\x01ZIPDATA", "OK"]}
+    module = Vucx({**p, "commands": {**follow, **p["commands"]}})
+    module.start()
+    try:
+        out = _run(app_exe, module.port, "fw.download", cwd=tmp_path)
+    finally:
+        module.stop()
+    assert out.returncode == 0, out.stdout
+    assert "the module follows it itself" in out.stdout, out.stdout
+    assert (tmp_path / "storage" / asset).read_bytes() == b"ZIPDATA"
+    assert not any("s" * 300 in c for c in module.log), module.log[-20:]   # the long link never went out
+    assert "AT+UHTCFRE=1" in module.log, module.log[-20:]
+
+
 def test_fw_download_url_failure_is_passed_on(app_exe, tmp_path):
     module = _fw_module([])
     module.commands["AT+UHTCRG=*"] = ["ERROR"]
@@ -370,7 +397,7 @@ def test_fw_update_downloads_flashes_and_checks_the_newest_release(app_exe, tmp_
     finally:
         module.stop()
     assert out.returncode == 0, out.stdout
-    assert "latest firmware:  3.5.1-0 (NORA-W36-3.5.1.zip)" in out.stdout, out.stdout
+    assert "latest firmware:  3.5.1 (NORA-W36-3.5.1.zip)" in out.stdout, out.stdout
     assert "downloading NORA-W36-3.5.1.zip through the module" in out.stdout, out.stdout
     assert "updated to 3.5.1-0" in out.stdout, out.stdout
     assert bytes(module.received[:len(image)]) == image

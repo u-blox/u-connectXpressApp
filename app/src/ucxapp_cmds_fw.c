@@ -559,7 +559,11 @@ static int cmdFwUpdate(ucxapp_t *app, int argc, char *argv[])
         ucxapp_print("ERROR: cannot read the version of %s\n", name);
         return UCXAPP_ERR_FAILED;
     }
-    ucxapp_print("latest firmware:  %d.%d.%d-%d (%s)\n", latest[0], latest[1], latest[2], latest[3], name);
+    if (latest[3] != 0) {
+        ucxapp_print("latest firmware:  %d.%d.%d-%03d (%s)\n", latest[0], latest[1], latest[2], latest[3], name);
+    } else {
+        ucxapp_print("latest firmware:  %d.%d.%d (%s)\n", latest[0], latest[1], latest[2], name);
+    }
     if (!force && parseVersion(current, cur) && compareVersion(cur, latest) >= 0) {
         ucxapp_print("already up to date; use 'fw.update force' to flash anyway\n");
         return UCXAPP_OK;

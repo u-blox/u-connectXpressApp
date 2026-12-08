@@ -1181,7 +1181,7 @@ static int cmdBtFixedPasskey(ucxapp_t *app, int argc, char *argv[])
         uBtPasskeyMode_t mode = (uBtPasskeyMode_t)-1;
 
         r = uCxBluetoothGetFixedPasskey(app->ucx, &mode);
-        if (r != 0 || (int)mode < 0) {
+        if (r != 0 || mode == (uBtPasskeyMode_t)-1) {
             ucxapp_print("ERROR: the module has no fixed passkey (needs firmware 3.6.0 or later)\n");
             return UCXAPP_ERR_FAILED;
         }

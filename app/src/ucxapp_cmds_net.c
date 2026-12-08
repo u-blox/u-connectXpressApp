@@ -253,7 +253,7 @@ static int cmdHttpRedirect(ucxapp_t *app, int argc, char *argv[])
                  gRedirectHost ? "this app" : "the module (by this app on firmware before 3.6.0)");
     if (app->ucx != NULL) {
         uEnabled_t on = (uEnabled_t)-1;
-        if (uCxHttpGetFollowRedirect(app->ucx, &on) == 0 && (int)on >= 0) {
+        if (uCxHttpGetFollowRedirect(app->ucx, &on) == 0 && on != (uEnabled_t)-1) {
             ucxapp_print("module: redirect following %s (AT+UHTCFRE)\n", on != 0 ? "on" : "off");
         } else {
             ucxapp_print("module: no redirect following (firmware before 3.6.0)\n");

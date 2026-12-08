@@ -1157,10 +1157,9 @@ static int cmdBtPasskey(ucxapp_t *app, int argc, char *argv[])
     return UCXAPP_OK;
 }
 
-/* AT+UBTFPK (firmware 3.6.0 and later, no u-connectClient API yet): a fixed passkey, e.g. printed on a label */
+/* AT+UBTFPK (firmware 3.6.0 and later): a fixed passkey, e.g. printed on a label */
 static int cmdBtFixedPasskey(ucxapp_t *app, int argc, char *argv[])
 {
-    uCxAtClient_t *client = app->ucx->pAtClient;
     int32_t key = 0;
     int32_t r;
 
@@ -1168,15 +1167,10 @@ static int cmdBtFixedPasskey(ucxapp_t *app, int argc, char *argv[])
         return UCXAPP_ERR_USAGE;
     }
     if (argc == 1) {
-        char *line;
-        int mode = -1;
+        uBtPasskeyMode_t mode = (uBtPasskeyMode_t)-1;
 
-        uCxAtClientCmdBeginF(client, "AT+UBTFPK?", "", U_CX_AT_UTIL_PARAM_LAST);
-        while ((line = uCxAtClientCmdGetRspParamLine(client, "+UBTFPK:", NULL, NULL)) != NULL) {
-            mode = atoi(line);
-        }
-        r = uCxAtClientCmdEnd(client);
-        if (r != 0 || mode < 0) {
+        r = uCxBluetoothGetFixedPasskey(app->ucx, &mode);
+        if (r != 0 || (int)mode < 0) {
             ucxapp_print("ERROR: the module has no fixed passkey (needs firmware 3.6.0 or later)\n");
             return UCXAPP_ERR_FAILED;
         }
@@ -1185,9 +1179,9 @@ static int cmdBtFixedPasskey(ucxapp_t *app, int argc, char *argv[])
     }
     bool random = argc == 2 && strcmp(argv[1], "random") == 0;
     if (random) {
-        r = uCxAtClientExecSimpleCmdF(client, "AT+UBTFPK=", "d", 0, U_CX_AT_UTIL_PARAM_LAST);
+        r = uCxBluetoothSetFixedPasskey1(app->ucx, U_BT_PASSKEY_MODE_RANDOM);
     } else {
-        r = uCxAtClientExecSimpleCmdF(client, "AT+UBTFPK=", "dd", 1, key, U_CX_AT_UTIL_PARAM_LAST);
+        r = uCxBluetoothSetFixedPasskey2(app->ucx, U_BT_PASSKEY_MODE_FIXED, key);
     }
     if (r != 0) {
         ucxapp_print("ERROR: the module has no fixed passkey (%d%s; needs firmware 3.6.0 or later)\n", (int)r,
@@ -1410,7 +1404,7 @@ static int cmdBtPhy(ucxapp_t *app, int argc, char *argv[])
     if (argc > 3) {
         return UCXAPP_ERR_USAGE;
     }
-    if (argc >= 2 && isdigit((unsigned char)argv[1][0])) {
+    if (argc >= 2 && isdigit((unsigned char)argv[1][0]) && strspn(argv[1], "0123456789") == strlen(argv[1])) {
         int32_t conn = (int32_t)strtol(argv[1], NULL, 10);
         if (argc == 3) {
             int32_t phy = phyParse(argv[2]);

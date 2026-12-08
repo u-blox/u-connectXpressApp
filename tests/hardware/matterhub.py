@@ -12,6 +12,12 @@ STORE = "/tmp/ucxapp-test-ct"   # chip-tool's fabric, emptied for every test
 HOSTAPD = "/run/u-blox-matter/hostapd.conf"
 
 
+def passcode(manual_code):
+    """The setup passcode in an 11-digit Matter manual pairing code (spec 5.1.4.1: digits 2-6 and 7-10)."""
+    digits = manual_code.replace("-", "")
+    return (int(digits[1:6]) & 0x3FFF) | (int(digits[6:10]) << 14)
+
+
 class MatterHub(LinuxPeer):
     def ap(self):
         """(ssid, passphrase) of the hub's Wi-Fi access point, the network it gives the node."""
@@ -25,11 +31,15 @@ class MatterHub(LinuxPeer):
         """A new fabric for the next commissioning: chip-tool forgets every node it commissioned before."""
         self.run(f"rm -rf {STORE}; mkdir -p {STORE}")
 
-    def pair_start(self, node_id, manual_code, ssid, passphrase):
-        """Starts chip-tool commissioning the node over Bluetooth LE in the background; pair_wait ends it."""
-        code = manual_code.replace("-", "")
-        self.run(f"rm -f {STORE}/pair.log; (chip-tool pairing code-wifi {node_id} '{ssid}' '{passphrase}' {code} "
-                 f"--storage-directory {STORE} > {STORE}/pair.log 2>&1; echo __PAIR_RC=$?__ >> {STORE}/pair.log) "
+    def pair_start(self, node_id, manual_code, ssid, passphrase, discriminator):
+        """Starts chip-tool commissioning the node over Bluetooth LE in the background; pair_wait ends it.
+
+        ble-wifi, not code-wifi: code-wifi also looks for the node over DNS-SD, and the hub (on the LAN as well as
+        its own access point) then commissions a node that is already on the LAN over IP and never hands it the
+        access point."""
+        self.run(f"rm -f {STORE}/pair.log; (chip-tool pairing ble-wifi {node_id} '{ssid}' '{passphrase}' "
+                 f"{passcode(manual_code)} {discriminator} --storage-directory {STORE} > {STORE}/pair.log 2>&1; "
+                 f"echo __PAIR_RC=$?__ >> {STORE}/pair.log) "
                  f"> /dev/null 2>&1 & true")   # run() appends '; echo ...', and '& ;' is a syntax error
 
     def pair_wait(self, timeout=180):

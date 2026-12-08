@@ -215,7 +215,7 @@ command and only tries the Matter stack lock (`NodeSnapshot`), keeping the last 
 
 ## Matter SDK and patches
 
-- The SDK version is the submodule commit (v1.6.0.0). `matter/patches` mirrors the SDK tree with whole files made
+- The SDK version is the submodule commit (v1.6.1.0). `matter/patches` mirrors the SDK tree with whole files made
   for that commit; the launcher copies them when they differ and refuses another SDK commit, because whole files of
   one version would undo the changes of another. To move the SDK: update the submodule, redo each patch on the new
   file, commit both together.

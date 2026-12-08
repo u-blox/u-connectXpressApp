@@ -744,7 +744,7 @@ def find_ppk(exe):
     return (m.group(1), "", m.group(2).strip()) if m else None
 
 
-HUB_CONSOLE = (0x1A86, 0x55D2)   # WCH CH342: the first of its two ports is the i.MX 93 kit's Linux console
+HUB_CONSOLE = (0x1A86, 0x55D2)   # WCH CH342: the first of its two ports is the i.MX 91/93 kit's Linux console
 HUB_PROMPT = re.compile(r"\b(u-blox-hub-[\w-]+) login:|root@(u-blox-hub-[\w-]+):")
 
 
@@ -755,16 +755,17 @@ def hub_name(console_text):
 
 
 def find_matter_hub():
-    """(port, host name) of a u-blox Matter hub (i.MX 93 kit with chip-tool) on its serial console, or None.
+    """(port, host name) of a u-blox Matter hub (i.MX 91/93 kit with chip-tool) on its serial console, or None.
 
-    Only the first port of a CH342 is asked, with one Enter: a login prompt or a root shell answers with the name."""
+    Only the first port of a CH342 is asked, with one Enter: a login prompt or a root shell answers with the name.
+    Windows often reports no USB location for that first port; such a port is asked too."""
     try:
         import serial
         from serial.tools import list_ports as lp
     except ImportError:
         return None
     for p in sorted(lp.comports(), key=lambda p: p.device):
-        if (p.vid, p.pid) != HUB_CONSOLE or not (p.location or "").endswith(".0"):
+        if (p.vid, p.pid) != HUB_CONSOLE or (p.location and not p.location.endswith(".0")):
             continue
         try:
             with serial.Serial(p.device, 115200, timeout=0.2) as console:
@@ -855,7 +856,7 @@ def detect(exe, ports=None, force=False):
     sniffers = [n for n, _, role in serial_ports if role == "nRF Sniffer"]
     print("  " + (", ".join(sniffers) if sniffers else "none"))
 
-    print("Matter hub (i.MX 93 with chip-tool, commissions the node in the Matter tests):")
+    print("Matter hub (i.MX 91/93 with chip-tool, commissions the node in the Matter tests):")
     hub = find_matter_hub()
     if hub:
         env["UCX_MATTER_HUB"] = hub[0]

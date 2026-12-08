@@ -38,6 +38,7 @@ static const urc_info_t kUrcs[] = {
     { "UEBTGIC", "GATT indication confirmed", "conn_handle,char_handle" },
     { "UEBTGRR", "GATT server read request", "conn_handle,value_handle" },
     { "UEDGI", "iperf output", "iperf_output" },
+    { "UEDGIC", "iperf complete", "protocol_type,role,iperf_status,transferred,duration,throughput" },
     { "UEDGP", "ping response", "ping_response,response_time" },
     { "UEDGPC", "ping complete", "transmitted_packets,received_packets,packet_loss_rate,avg_response_time" },
     { "UEHTCDC", "HTTP disconnected", "session_id" },

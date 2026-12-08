@@ -229,8 +229,7 @@ static bool setModuleRedirect(ucxapp_t *app, bool enable)
     if (gUhtcfre < 0) {
         return false;
     }
-    int32_t err = uCxAtClientExecSimpleCmdF(app->ucx->pAtClient, "AT+UHTCFRE=", "d", enable ? 1 : 0,
-                                            U_CX_AT_UTIL_PARAM_LAST);
+    int32_t err = uCxHttpSetFollowRedirect(app->ucx, enable ? U_ENABLED_YES : U_ENABLED_NO);
     gUhtcfre = err == 0 ? 1 : -1;
     return err == 0;
 }
@@ -253,14 +252,8 @@ static int cmdHttpRedirect(ucxapp_t *app, int argc, char *argv[])
     ucxapp_print("HTTP redirects are followed by %s\n",
                  gRedirectHost ? "this app" : "the module (by this app on firmware before 3.6.0)");
     if (app->ucx != NULL) {
-        uCxAtClient_t *client = app->ucx->pAtClient;
-        char *line;
-        int on = -1;
-        uCxAtClientCmdBeginF(client, "AT+UHTCFRE?", "", NULL);
-        while ((line = uCxAtClientCmdGetRspParamLine(client, "+UHTCFRE:", NULL, NULL)) != NULL) {
-            on = atoi(line);
-        }
-        if (uCxAtClientCmdEnd(client) == 0 && on >= 0) {
+        uEnabled_t on = (uEnabled_t)-1;
+        if (uCxHttpGetFollowRedirect(app->ucx, &on) == 0 && (int)on >= 0) {
             ucxapp_print("module: redirect following %s (AT+UHTCFRE)\n", on != 0 ? "on" : "off");
         } else {
             ucxapp_print("module: no redirect following (firmware before 3.6.0)\n");
@@ -1026,6 +1019,16 @@ static void iperfOutput(struct uCxHandle *h, const char *text)
     ucxapp_print("iperf: %s\n", text != NULL ? text : "");
 }
 
+/* NORA-W36 3.6.0 replaces the +UEDGI text with this summary when a stream ends */
+static void iperfComplete(struct uCxHandle *h, uDiagProtocolType_t proto, uDiagRole_t role,
+                          uDiagIperfStatus_t status, int32_t kbytes, int32_t ms, int32_t kbits)
+{
+    (void)h;
+    ucxapp_print("iperf: %s %s %s, %d KB in %d ms, %d kbit/s\n", proto == U_DIAG_PROTOCOL_TYPE_UDP ? "UDP" : "TCP",
+                 role == U_DIAG_ROLE_CLIENT ? "client" : "server",
+                 status == U_DIAG_IPERF_STATUS_SUCCESS ? "done" : "failed", (int)kbytes, (int)ms, (int)kbits);
+}
+
 static int cmdNetIperf(ucxapp_t *app, int argc, char *argv[])
 {
     uDiagProtocolType_t proto = U_DIAG_PROTOCOL_TYPE_TCP;
@@ -1059,6 +1062,7 @@ static int cmdNetIperf(ucxapp_t *app, int argc, char *argv[])
         return UCXAPP_ERR_FAILED;
     }
     uCxDiagnosticsRegisterIperfOutput(app->ucx, iperfOutput);
+    uCxDiagnosticsRegisterIperfComplete(app->ucx, iperfComplete);
     if (client) {
         r = uCxDiagnosticsIperf7(app->ucx, U_DIAG_IPERF_ACTION_START, proto, U_DIAG_ROLE_CLIENT, port, 1, seconds, &ip);
     } else {

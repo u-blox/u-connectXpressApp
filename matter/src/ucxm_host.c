@@ -33,7 +33,8 @@ void ucxm_host_urc(char *line, size_t length)
     } else {
         params = line + length;
     }
-    (void)uCxUrcParse(&gHandle, line, params, paramsLength);
+    /* the plug-in queues URC lines only; binary payloads (socket and SPS data) are read with AT commands */
+    (void)uCxUrcParse(&gHandle, line, params, paramsLength, NULL, 0);
 }
 
 int32_t uCxEnd(uCxHandle_t *puCxHandle)

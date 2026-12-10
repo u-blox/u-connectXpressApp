@@ -119,7 +119,7 @@ static int consoleReadline(char *buf, size_t size)
 {
     size_t len = 0;
     uint8_t c;
-    bool lastWasCr = false;
+    static bool lastWasCr;   /* the \n of a \r\n comes in the next call */
 
     for (;;) {
         if (ucxapp_zephyr_console_read(&c, 1000) == 0) {

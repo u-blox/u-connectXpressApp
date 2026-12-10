@@ -69,7 +69,7 @@ static int consoleReadline(char *buf, size_t size)
 {
     size_t len = 0;
     uint8_t c;
-    bool lastWasCr = false;
+    static bool lastWasCr;   /* the \n of a \r\n comes in the next call */
     TickType_t lastByte = xTaskGetTickCount();
 
     for (;;) {
